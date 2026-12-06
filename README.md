@@ -123,7 +123,7 @@ The confirmed previous failure mode was the restrictive `maxiter=10` cap: 733 of
 
 The larger finite-difference step is intended to make numerical gradients less sensitive to round-off in this piecewise rollout objective. The maximum iteration budget and line-search allowance address the two observed termination patterns. These changes are hypotheses to validate experimentally; they do not guarantee every solve will converge.
 
-The controller now checks that the result vector has the expected shape and contains only finite values, and that the objective value is finite, before accepting the candidate. If those checks fail, it reuses the previous command and increments explicit fallback counters. This behaviour is not a flight-safety certification; fallback use must be reported and reviewed.
+The controller now checks the result vector's expected shape, finite values, and objective validity before accepting a candidate. The objective's 1e12 invalid-value sentinel is rejected even though it is finite. Invalid candidates trigger reuse of the previous command and increment explicit fallback counters. This behaviour is not a flight-safety certification; fallback use must be reported and reviewed.
 
 ### Reproduce the 10-trial diagnostic
 
