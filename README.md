@@ -106,3 +106,17 @@ git push
 ```
 
 The controller and Monte Carlo runner are syntax-checked automatically by the GitHub Actions workflow in `.github/workflows/python-syntax.yml`.
+
+## MPC optimiser termination diagnostics
+
+Each MPC solve now records SciPy's actual termination message, plus iteration and function-evaluation counts. The Monte Carlo CSV contains per-trial diagnostic fields, and the JSON summary aggregates the termination-message frequencies and solver success rate.
+
+The current controller still uses L-BFGS-B with `maxiter=10`, `ftol=1e-3`, and `maxls=8`. The iteration cap is deliberately small and is a likely contributor to the previous non-convergence count. The earlier run only stored a Boolean failure count, so its 746 flags cannot be retrospectively separated into iteration-limit, line-search, or other exit reasons.
+
+For the next diagnostic run, keep the controller settings unchanged so the new message counts identify the current failure modes:
+
+```bash
+python run_kata_monte_carlo.py --runs 10 --seed 20261206
+```
+
+Inspect `optimizer_diagnostics.termination_message_counts` in the JSON summary before changing the solver settings. Do not report all optimiser flags as equivalent failures: a finite iterate can be returned with `success=False`, and the current controller uses that finite candidate while marking the solve unsuccessful. The message, finite-candidate validity, actual landing result, and constraint behaviour must be examined separately.
