@@ -45,7 +45,7 @@ CSV_FIELDS = [
     "optimizer_solve_count", "optimizer_successful_solves",
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
-    "optimizer_nonfinite_candidates",
+    "optimizer_invalid_candidates",
     "error_type", "error_message",
 ]
 
@@ -98,7 +98,7 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
-        "optimizer_nonfinite_candidates": int(result.optimizer_nonfinite_candidates),
+        "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
         "error_type": "",
         "error_message": "",
     }
@@ -199,8 +199,8 @@ def build_summary(
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
-    total_nonfinite_candidates = sum(
-        int(row["optimizer_nonfinite_candidates"]) for row in completed
+    total_invalid_candidates = sum(
+        int(row["optimizer_invalid_candidates"]) for row in completed
     )
     solver_status_counts: dict[str, int] = {}
     for row in completed:
@@ -260,7 +260,7 @@ def build_summary(
             "total_optimizer_iterations": int(total_nit),
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
-            "nonfinite_candidate_calls": int(total_nonfinite_candidates),
+            "invalid_candidate_calls": int(total_invalid_candidates),
             "finite_candidate_rate_percent": (
                 100.0 * total_finite_candidates / total_solver_calls
                 if total_solver_calls else None
@@ -271,9 +271,9 @@ def build_summary(
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "note": (
-                "Solver success, finite candidate availability, fallback use, and mission outcome "
-                "are distinct. A finite candidate may be applied after an unsuccessful termination; "
-                "an invalid/nonfinite candidate triggers the retained-command fallback."
+                "Solver success, valid candidate availability, fallback use, and mission outcome "
+                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
+                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
             ),
         },
         "simulation_errors": [
