@@ -1,0 +1,70 @@
+name: KATA-MPC 10-trial solver diagnostic
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "KATA_Base_Framework_MPC.py"
+      - "run_kata_monte_carlo.py"
+      - "requirements.txt"
+      - ".github/workflows/mpc-diagnostic.yml"
+
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run the reproducible 10-trial solver diagnostic
+        run: |
+          python run_kata_monte_carlo.py \
+            --runs 10 \
+            --seed 20261206 \
+            --csv results/ci_kata_mpc_monte_carlo.csv \
+            --summary results/ci_kata_mpc_monte_carlo_summary.json \
+            --average-figure results/ci_kata_mpc_average_trajectory.png
+
+      - name: Validate diagnostic output structure
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("results/ci_kata_mpc_monte_carlo_summary.json")
+          summary = json.loads(path.read_text(encoding="utf-8"))
+          execution = summary["execution"]
+          diagnostics = summary["optimizer_diagnostics"]
+
+          assert execution["completed_trials"] == 10, execution
+          assert execution["simulation_errors"] == 0, execution
+          assert diagnostics["total_solver_calls"] > 0, diagnostics
+          assert diagnostics["finite_candidate_calls"] + diagnostics["fallback_calls"] == diagnostics["total_solver_calls"], diagnostics
+          assert diagnostics["termination_message_counts"], diagnostics
+          print("10-trial diagnostic structure passed.")
+          print("Mission successes:", summary["mission_success"]["successful_trials"], "/ 10")
+          print("Solver success rate:", diagnostics["solver_success_rate_percent"])
+          print("Termination messages:", diagnostics["termination_message_counts"])
+          print("Fallback calls:", diagnostics["fallback_calls"])
+          PY
+
+      - name: Upload diagnostic outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: kata-mpc-10-trial-diagnostic
+          path: |
+            results/ci_kata_mpc_monte_carlo.csv
+            results/ci_kata_mpc_monte_carlo_summary.json
+            results/ci_kata_mpc_average_trajectory.png
+          if-no-files-found: error
+          retention-days: 14
