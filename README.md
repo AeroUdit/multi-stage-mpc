@@ -120,3 +120,8 @@ python run_kata_monte_carlo.py --runs 10 --seed 20261206
 ```
 
 Inspect `optimizer_diagnostics.termination_message_counts` in the JSON summary before changing the solver settings. Do not report all optimiser flags as equivalent failures: a finite iterate can be returned with `success=False`, and the current controller uses that finite candidate while marking the solve unsuccessful. The message, finite-candidate validity, actual landing result, and constraint behaviour must be examined separately.
+
+
+## Issue register and 500-trial readiness
+
+See [KATA-MPC Issues and 500-Trial Readiness Assessment](docs/KATA_MPC_Issues_and_500_Trial_Readiness.md) for the development issue history, convergence diagnosis, current experiment baseline, model limitations, and the go/no-go criteria for the next 500-trial Monte Carlo batch.
