@@ -1,0 +1,4 @@
+<PARSED TEXT FOR SHEET: 1 / 1 TABS
+TAB NAME: kata_mpc_results.csv>
+index,run,landing_offset_m,touchdown_vx_m_s,touchdown_vy_m_s,fuel_remaining_kg,flight_time_s,final_altitude_m,landed,success,optimizer_nonconvergence_flags
+0,1,0.1661615966540139,0.0708217098488756,-1.8778542425690417,1681.864476230705,199.94819416805936,0.0,1,1,69
