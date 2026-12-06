@@ -1,0 +1,767 @@
+"""KATA-MPC: phased rocket-recovery guidance with nonlinear MPC.
+
+This version implements an actual receding-horizon controller in the powered
+phase.  It is a 2-D research simulation, not flight-certified guidance software.
+
+Dependencies:
+    python -m pip install numpy scipy matplotlib
+
+Examples:
+    python KATA_Base_Framework_MPC.py --runs 1 --no-plot
+    python KATA_Base_Framework_MPC.py --runs 10 --seed 20261206 --no-plot
+
+The default run count is deliberately small for development. Increase --runs
+only after checking the model assumptions and validating the controller.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+try:
+    from scipy.optimize import minimize
+except ImportError as exc:  # pragma: no cover - gives a useful setup message
+    raise SystemExit(
+        "SciPy is required for the MPC optimiser. Install dependencies with:\n"
+        "python -m pip install numpy scipy matplotlib"
+    ) from exc
+
+# ---------------------------------------------------------------------------
+# 1. VEHICLE AND ENVIRONMENT PARAMETERS
+# ---------------------------------------------------------------------------
+
+G0 = 9.80665
+G = 9.81
+
+F_MAX = 1_500_000.0             # N
+DRY_MASS = 25_600.0             # kg
+MAIN_FUEL_START = 22_000.0      # kg
+RESERVE_FUEL_START = 2_000.0    # kg
+
+ISP_VAC = 380.0                 # s
+ISP_SEA = 330.0                 # s
+RHO0 = 1.225                    # kg/m^3
+H_SCALE = 8_500.0               # m
+
+CD_SIDE = 0.8
+CD_TIP = 0.2
+AREA_SIDE = 45.0                # m^2
+AREA_TIP = 10.0                 # m^2
+
+TARGET_MAX_G = 4.5
+MAX_TILT_DEG = 35.0
+MAX_GIMBAL_RATE_DEG_S = 20.0
+
+WIND_STD = 15.0                 # horizontal wind velocity standard deviation (m/s)
+WIND_CORRELATION_TIME = 5.0     # s, Ornstein-Uhlenbeck gust correlation time
+SENSOR_POSITION_STD = 0.5       # m
+SENSOR_VELOCITY_STD = 0.05      # m/s
+
+# MPC prediction grid. Twelve prediction intervals share three optimised controls.
+PREDICTION_STEPS = 12
+CONTROL_BLOCK_STEPS = 4
+MPC_CONTROL_COUNT = PREDICTION_STEPS // CONTROL_BLOCK_STEPS
+PREDICTION_DT = 0.5             # s
+MPC_UPDATE_INTERVAL = 3.0       # s, high-altitude baseline; reduced near touchdown
+
+SIMULATION_DT = 0.2             # s
+MAX_FLIGHT_TIME = 240.0         # s
+
+# Requested landing acceptance limits.
+LANDING_X_TOL = 2.0              # m
+LANDING_VX_TOL = 3.0             # m/s
+LANDING_VY_TOL = 5.0             # m/s
+
+# State vector: [x, y, vx, vy, mass, body/thrust-axis angle]
+STATE_X = 0
+STATE_Y = 1
+STATE_VX = 2
+STATE_VY = 3
+STATE_M = 4
+STATE_THETA = 5
+
+MAX_TILT = math.radians(MAX_TILT_DEG)
+MAX_GIMBAL_RATE = math.radians(MAX_GIMBAL_RATE_DEG_S)
+
+
+@dataclass
+class SimulationResult:
+    landing_x: float
+    landing_vx: float
+    landing_vy: float
+    fuel_remaining: float
+    flight_time: float
+    final_altitude: float
+    landed: bool
+    success: bool
+    optimizer_failures: int
+    trajectory: Optional[np.ndarray] = None
+
+
+def get_isp(altitude: float) -> float:
+    """Interpolate specific impulse using an exponential density profile."""
+    density_ratio = math.exp(-max(0.0, altitude) / H_SCALE)
+    return ISP_VAC - (ISP_VAC - ISP_SEA) * density_ratio
+
+
+def air_density(altitude: float) -> float:
+    return RHO0 * math.exp(-max(0.0, altitude) / H_SCALE)
+
+
+def get_aero_forces(
+    vx: float, vy: float, altitude: float, theta: float, wind_x: float
+) -> np.ndarray:
+    """Return 2-D aerodynamic force using velocity relative to the air.
+
+    The body-axis angle is measured counter-clockwise from +x.  Angle of
+    attack is computed against the incoming airflow (-relative-velocity),
+    avoiding the 180-degree error that occurs if descent velocity is used
+    directly as the airflow direction.
+    """
+    v_rel = np.array([vx - wind_x, vy], dtype=float)
+    speed = float(np.linalg.norm(v_rel))
+    if speed < 0.1:
+        return np.zeros(2, dtype=float)
+
+    v_hat = v_rel / speed
+    airflow_hat = -v_hat
+    body_axis = np.array([math.cos(theta), math.sin(theta)], dtype=float)
+
+    dot = float(np.clip(np.dot(body_axis, airflow_hat), -1.0, 1.0))
+    cross = body_axis[0] * airflow_hat[1] - body_axis[1] * airflow_hat[0]
+    aoa = math.atan2(cross, dot)
+    aoa = float(np.clip(aoa, -0.35, 0.35))
+
+    q = 0.5 * air_density(altitude) * speed * speed
+    cl = float(np.clip(2.0 * aoa, -0.8, 0.8))
+    cd = CD_TIP + (CD_SIDE - CD_TIP) * (math.sin(abs(aoa)) ** 2)
+    area = AREA_TIP + (AREA_SIDE - AREA_TIP) * (math.sin(abs(aoa)) ** 2)
+
+    drag = -q * cd * area * v_hat
+    lift_direction = np.array([-v_hat[1], v_hat[0]])
+    lift = q * cl * area * 0.3 * lift_direction
+    return drag + lift
+
+
+def max_available_thrust(mass: float, dt: float) -> float:
+    """Apply engine, acceleration and propellant-availability limits."""
+    isp = get_isp(0.0)
+    fuel_limited = max(0.0, mass - DRY_MASS) * isp * G0 / max(dt, 1e-6)
+    acceleration_limited = TARGET_MAX_G * G * mass
+    return max(0.0, min(F_MAX, acceleration_limited, fuel_limited))
+
+
+def state_derivative(
+    state: np.ndarray,
+    throttle: float,
+    tilt_command: float,
+    dt: float,
+    wind_x: float,
+) -> np.ndarray:
+    """Continuous-time model used by the MPC rollout and simulation."""
+    x, y, vx, vy, mass, theta = state
+    del x  # position does not enter the instantaneous force model
+
+    if mass <= DRY_MASS + 1e-9:
+        thrust = 0.0
+        mdot = 0.0
+    else:
+        thrust_limit = max_available_thrust(mass, dt)
+        thrust = float(np.clip(throttle, 0.0, 1.0)) * thrust_limit
+        isp = get_isp(y)
+        mdot = -thrust / (isp * G0)
+
+    theta_target = math.pi / 2.0 - float(np.clip(tilt_command, -MAX_TILT, MAX_TILT))
+    theta_dot = float(np.clip(theta_target - theta, -MAX_GIMBAL_RATE, MAX_GIMBAL_RATE))
+
+    aero = get_aero_forces(vx, vy, y, theta, wind_x)
+    if mass > 1e-9:
+        ax = (thrust * math.cos(theta) + aero[0]) / mass
+        ay = (thrust * math.sin(theta) + aero[1]) / mass - G
+    else:
+        ax, ay = 0.0, -G
+
+    return np.array([vx, vy, ax, ay, mdot, theta_dot], dtype=float)
+
+
+def integrate_state(
+    state: np.ndarray,
+    throttle: float,
+    tilt_command: float,
+    dt: float,
+    wind_x: float,
+) -> np.ndarray:
+    """Second-order midpoint integration with dry-mass protection."""
+    k1 = state_derivative(state, throttle, tilt_command, dt, wind_x)
+    midpoint = state + 0.5 * dt * k1
+    midpoint[STATE_M] = max(DRY_MASS, midpoint[STATE_M])
+    k2 = state_derivative(midpoint, throttle, tilt_command, dt, wind_x)
+    updated = state + dt * k2
+    updated[STATE_M] = max(DRY_MASS, updated[STATE_M])
+    updated[STATE_THETA] = float(
+        np.clip(updated[STATE_THETA], math.pi / 2 - MAX_TILT, math.pi / 2 + MAX_TILT)
+    )
+    return updated
+
+
+def estimate_ballistic_time_to_go(y: float, vy: float) -> float:
+    """Positive ballistic time-to-ground estimate, used to build the reference."""
+    if y <= 0.0:
+        return 0.1
+    discriminant = max(0.0, vy * vy + 2.0 * G * y)
+    t_go = (vy + math.sqrt(discriminant)) / G
+    return float(max(0.5, t_go))
+
+
+def target_descent_velocity(altitude: float) -> float:
+    """Altitude-dependent vertical-speed schedule for the final approach."""
+    h = max(0.0, float(altitude))
+    # Keep a useful descent rate high above the pad, then progressively
+    # reduce it to a soft-touchdown target near the surface.
+    if h >= 2_000.0:
+        return -45.0
+    if h >= 500.0:
+        fraction = (h - 500.0) / 1_500.0
+        return -12.0 - 33.0 * fraction
+    if h >= 100.0:
+        fraction = (h - 100.0) / 400.0
+        return -6.0 - 6.0 * fraction
+    fraction = h / 100.0
+    return -1.8 - 4.2 * fraction
+
+
+class PoweredDescentMPC:
+    """Nonlinear receding-horizon controller for powered descent.
+
+    Decision variables are future throttle fractions and commanded body/TVC
+    tilt angles. The controller simulates the variable-mass nonlinear model
+    over a finite horizon, minimises tracking/fuel/control costs, applies only
+    the first command and re-optimises from the next observed state.
+    """
+
+    def __init__(self) -> None:
+        self.previous_plan: Optional[np.ndarray] = None
+        self.previous_command = np.array([0.0, 0.0], dtype=float)
+        self.last_success = True
+        self.solve_count = 0
+
+    def _initial_guess(self, state: np.ndarray, t_go: float) -> np.ndarray:
+        # A deliberately conservative initial plan; the optimiser improves it.
+        x = float(state[STATE_X])
+        vx = float(state[STATE_VX])
+        desired_vx = -x / max(1.0, t_go)
+        lateral_error = desired_vx - vx
+        tilt_guess = float(np.clip(0.003 * lateral_error, -MAX_TILT, MAX_TILT))
+        guess = np.zeros((MPC_CONTROL_COUNT, 2), dtype=float)
+        guess[:, 0] = 0.25
+        guess[:, 1] = tilt_guess
+        return guess.reshape(-1)
+
+    def _rollout_cost(
+        self, decision: np.ndarray, state0: np.ndarray, wind_x: float, t_go: float
+    ) -> float:
+        """Predictive landing cost over the finite control horizon.
+
+        The terminal terms estimate horizontal landing position and enforce a
+        vertical braking-speed envelope. This avoids pretending that a short
+        six-second horizon can directly see the touchdown event from 25 km.
+        """
+        controls = decision.reshape(MPC_CONTROL_COUNT, 2)
+        predicted = state0.copy()
+        total_cost = 0.0
+        previous_throttle = float(self.previous_command[0])
+        previous_tilt = float(self.previous_command[1])
+
+        for k in range(PREDICTION_STEPS):
+            control_index = min(k // CONTROL_BLOCK_STEPS, MPC_CONTROL_COUNT - 1)
+            throttle = float(controls[control_index, 0])
+            tilt = float(controls[control_index, 1])
+            before_mass = float(predicted[STATE_M])
+            predicted = integrate_state(
+                predicted, throttle, tilt, PREDICTION_DT, wind_x
+            )
+
+            height = max(0.0, float(predicted[STATE_Y]))
+            downward_speed = max(0.0, -float(predicted[STATE_VY]))
+            t_impact = estimate_ballistic_time_to_go(height, float(predicted[STATE_VY]))
+
+            # Project the horizontal state to its ballistic impact point.
+            projected_x = predicted[STATE_X] + predicted[STATE_VX] * t_impact
+            x_scale = max(100.0, min(1_000.0, 0.04 * height + 100.0))
+            horizontal_position_cost = 35.0 * (projected_x / x_scale) ** 2
+
+            # A constant-velocity landing estimate provides a complementary
+            # horizontal velocity target; it tends to zero as the pad is reached.
+            desired_vx = -predicted[STATE_X] / max(1.0, t_impact)
+            vx_scale = max(15.0, min(100.0, 0.15 * abs(predicted[STATE_VX]) + 20.0))
+            horizontal_velocity_cost = 8.0 * (
+                (predicted[STATE_VX] - desired_vx) / vx_scale
+            ) ** 2
+
+            # Maximum vertical braking acceleration with the current mass.
+            thrust_accel = min(F_MAX / max(predicted[STATE_M], 1.0), TARGET_MAX_G * G)
+            max_net_deceleration = max(0.5, thrust_accel - G)
+            speed_envelope = math.sqrt(2.0 * max_net_deceleration * max(0.0, height - 5.0))
+            overspeed = max(0.0, downward_speed - speed_envelope)
+            vertical_braking_cost = 80.0 * (overspeed / 25.0) ** 2
+
+            # Follow a staged descent-speed schedule rather than hovering
+            # hundreds of metres above the surface on the final -0.8 m/s target.
+            if height < 2_000.0:
+                target_vy = target_descent_velocity(height)
+                vertical_braking_cost += 45.0 * (
+                    (predicted[STATE_VY] - target_vy) / max(3.0, 0.20 * abs(target_vy) + 2.0)
+                ) ** 2
+                low_altitude_weight = max(0.0, (500.0 - height) / 500.0)
+                horizontal_velocity_cost += 80.0 * low_altitude_weight * (
+                    predicted[STATE_VX] / 3.0
+                ) ** 2
+                horizontal_position_cost += 100.0 * low_altitude_weight * (
+                    predicted[STATE_X] / 2.0
+                ) ** 2
+
+            total_cost += horizontal_position_cost + horizontal_velocity_cost + vertical_braking_cost
+            total_cost += 0.00015 * max(0.0, before_mass - float(predicted[STATE_M]))
+            total_cost += 0.03 * throttle * throttle
+            total_cost += 0.12 * (tilt / MAX_TILT) ** 2
+            total_cost += 0.15 * (throttle - previous_throttle) ** 2
+            total_cost += 0.25 * ((tilt - previous_tilt) / MAX_TILT) ** 2
+
+            if predicted[STATE_Y] < 0.0:
+                total_cost += 10_000.0 * (predicted[STATE_Y] / 5.0) ** 2
+            if predicted[STATE_M] <= DRY_MASS + 1e-3:
+                total_cost += 250.0
+
+            previous_throttle = throttle
+            previous_tilt = tilt
+
+        # Extra terminal penalty at the end of the MPC prediction horizon.
+        height = max(0.0, float(predicted[STATE_Y]))
+        t_impact = estimate_ballistic_time_to_go(height, float(predicted[STATE_VY]))
+        projected_x = predicted[STATE_X] + predicted[STATE_VX] * t_impact
+        total_cost += 80.0 * (projected_x / max(100.0, min(750.0, 0.05 * height + 100.0))) ** 2
+        thrust_accel = min(F_MAX / max(predicted[STATE_M], 1.0), TARGET_MAX_G * G)
+        max_net_deceleration = max(0.5, thrust_accel - G)
+        speed_envelope = math.sqrt(2.0 * max_net_deceleration * max(0.0, height - 5.0))
+        overspeed = max(0.0, max(0.0, -predicted[STATE_VY]) - speed_envelope)
+        total_cost += 150.0 * (overspeed / 25.0) ** 2
+
+        if not np.isfinite(total_cost):
+            return 1e12
+        return float(total_cost)
+
+    def solve(self, observed_state: np.ndarray, wind_estimate: float) -> tuple[float, float]:
+        t_go = estimate_ballistic_time_to_go(
+            observed_state[STATE_Y], observed_state[STATE_VY]
+        )
+
+        if self.previous_plan is None:
+            initial = self._initial_guess(observed_state, t_go)
+        else:
+            old = self.previous_plan.reshape(MPC_CONTROL_COUNT, 2)
+            shifted = np.vstack([old[1:], old[-1:]])
+            initial = shifted.reshape(-1)
+
+        bounds = []
+        for _ in range(MPC_CONTROL_COUNT):
+            bounds.extend([(0.0, 1.0), (-MAX_TILT, MAX_TILT)])
+
+        result = minimize(
+            self._rollout_cost,
+            initial,
+            args=(observed_state, wind_estimate, t_go),
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={"maxiter": 10, "ftol": 1e-3, "maxls": 8},
+        )
+
+        self.solve_count += 1
+        self.last_success = bool(result.success and np.isfinite(result.fun))
+        if result.x is not None and np.all(np.isfinite(result.x)):
+            self.previous_plan = np.asarray(result.x, dtype=float).copy()
+            command = self.previous_plan.reshape(MPC_CONTROL_COUNT, 2)[0]
+        else:
+            # Safe fallback: retain the last finite command, with thrust capped.
+            command = self.previous_command.copy()
+            self.last_success = False
+
+        command = np.array(
+            [
+                np.clip(command[0], 0.0, 1.0),
+                np.clip(command[1], -MAX_TILT, MAX_TILT),
+            ],
+            dtype=float,
+        )
+        self.previous_command = command.copy()
+        return float(command[0]), float(command[1])
+
+
+def coast_guidance(state: np.ndarray) -> float:
+    """Aerodynamic alignment command used before the powered-descent burn."""
+    t_go = estimate_ballistic_time_to_go(state[STATE_Y], state[STATE_VY])
+    target_vx = -state[STATE_X] / max(1.0, t_go)
+    velocity_error = target_vx - state[STATE_VX]
+    # Positive tilt points the nose/thrust vector toward +x.
+    return float(np.clip(0.004 * velocity_error, -MAX_TILT, MAX_TILT))
+
+
+def ignition_threshold(state: np.ndarray) -> float:
+    """Mass-aware vertical braking-distance estimate with a safety margin."""
+    mass = max(float(state[STATE_M]), DRY_MASS)
+    thrust_accel = min(F_MAX / mass, TARGET_MAX_G * G)
+    net_deceleration = max(0.5, thrust_accel - G)
+    downward_speed = max(0.0, -float(state[STATE_VY]))
+    stopping_distance = downward_speed**2 / (2.0 * net_deceleration)
+    return 1.15 * stopping_distance + 50.0
+
+
+def mpc_update_interval_for_altitude(altitude: float) -> float:
+    """Use slower replanning high above the pad and faster replanning near it."""
+    if altitude > 5_000.0:
+        return MPC_UPDATE_INTERVAL
+    if altitude > 1_000.0:
+        return 1.5
+    return 1.0
+
+
+def terminal_landing_controller(state: np.ndarray) -> tuple[float, float]:
+    """Low-altitude feedback law for the final 60 m of descent.
+
+    The MPC hands over near the pad because a short finite horizon becomes
+    numerically ill-conditioned at touchdown. This terminal controller tracks
+    the staged descent-rate target while damping horizontal position/velocity.
+    """
+    x, y, vx, vy, mass, _theta = state
+    target_vy = target_descent_velocity(y)
+    desired_ay = 1.4 * (target_vy - vy)
+    desired_ax = -0.20 * x - 0.85 * vx
+
+    required_vertical_thrust_accel = max(0.5, G + desired_ay)
+    required_horizontal_thrust_accel = desired_ax
+    required_accel = math.hypot(
+        required_horizontal_thrust_accel, required_vertical_thrust_accel
+    )
+    available_thrust = max_available_thrust(mass, SIMULATION_DT)
+    available_accel = max(0.1, available_thrust / max(mass, 1.0))
+    throttle = float(np.clip(required_accel / available_accel, 0.0, 1.0))
+    tilt = math.atan2(
+        required_horizontal_thrust_accel, required_vertical_thrust_accel
+    )
+    return throttle, float(np.clip(tilt, -MAX_TILT, MAX_TILT))
+
+
+def update_wind(wind_x: float, dt: float, rng: np.random.Generator) -> float:
+    """Ornstein-Uhlenbeck gust model with WIND_STD stationary standard deviation."""
+    tau = WIND_CORRELATION_TIME
+    decay = math.exp(-dt / tau)
+    innovation_std = WIND_STD * math.sqrt(max(0.0, 1.0 - decay * decay))
+    return decay * wind_x + innovation_std * float(rng.normal())
+
+
+def run_single_simulation(
+    rng: np.random.Generator, keep_trajectory: bool = False
+) -> SimulationResult:
+    """Run one stochastic landing trial."""
+    # Small variations in the entry state make the Monte Carlo study meaningful.
+    x = 4_000.0 + float(rng.normal(0.0, 50.0))
+    y = 25_000.0 + float(rng.normal(0.0, 50.0))
+    vx = -140.0 + float(rng.normal(0.0, 2.0))
+    vy = -90.0 + float(rng.normal(0.0, 2.0))
+
+    total_fuel = MAIN_FUEL_START + RESERVE_FUEL_START
+    mass = DRY_MASS + total_fuel
+    state = np.array([x, y, vx, vy, mass, math.pi / 2.0], dtype=float)
+
+    controller = PoweredDescentMPC()
+    ignited = False
+    throttle_command = 0.0
+    tilt_command = 0.0
+    next_mpc_update = 0.0
+    wind_x = float(rng.normal(0.0, WIND_STD))
+    optimizer_failures = 0
+    elapsed = 0.0
+    history: list[np.ndarray] = []
+
+    while state[STATE_Y] > 0.0 and elapsed < MAX_FLIGHT_TIME:
+        # Noisy navigation solution available to the guidance computer.
+        observed = state.copy()
+        observed[STATE_X] += float(rng.normal(0.0, SENSOR_POSITION_STD))
+        observed[STATE_Y] += float(rng.normal(0.0, SENSOR_POSITION_STD))
+        observed[STATE_VX] += float(rng.normal(0.0, SENSOR_VELOCITY_STD))
+        observed[STATE_VY] += float(rng.normal(0.0, SENSOR_VELOCITY_STD))
+
+        if not ignited:
+            t_go = estimate_ballistic_time_to_go(
+                observed[STATE_Y], observed[STATE_VY]
+            )
+            projected_downrange_miss = (
+                observed[STATE_X] + observed[STATE_VX] * t_go
+            )
+            # Engage powered MPC early if aerodynamic steering alone cannot
+            # reasonably recover the predicted horizontal impact point.
+            lateral_trigger = abs(projected_downrange_miss) > 1_500.0
+            vertical_trigger = observed[STATE_Y] <= ignition_threshold(observed)
+            if lateral_trigger or vertical_trigger:
+                ignited = True
+                next_mpc_update = elapsed
+
+        if not ignited:
+            throttle_command = 0.0
+            tilt_command = coast_guidance(observed)
+        elif observed[STATE_Y] <= 60.0:
+            throttle_command, tilt_command = terminal_landing_controller(observed)
+        elif elapsed + 1e-9 >= next_mpc_update:
+            throttle_command, tilt_command = controller.solve(observed, wind_x)
+            if not controller.last_success:
+                optimizer_failures += 1
+            next_mpc_update = elapsed + mpc_update_interval_for_altitude(
+                observed[STATE_Y]
+            )
+
+        wind_x = update_wind(wind_x, SIMULATION_DT, rng)
+        previous_state = state.copy()
+        state = integrate_state(
+            state,
+            throttle_command,
+            tilt_command,
+            SIMULATION_DT,
+            wind_x,
+        )
+        elapsed += SIMULATION_DT
+
+        if keep_trajectory:
+            history.append(state.copy())
+
+        # Interpolate the final state to the y=0 crossing.
+        if state[STATE_Y] <= 0.0:
+            y_before = previous_state[STATE_Y]
+            y_after = state[STATE_Y]
+            denominator = y_before - y_after
+            fraction = 1.0 if abs(denominator) < 1e-12 else y_before / denominator
+            fraction = float(np.clip(fraction, 0.0, 1.0))
+            state = previous_state + fraction * (state - previous_state)
+            state[STATE_Y] = 0.0
+            elapsed -= (1.0 - fraction) * SIMULATION_DT
+            break
+
+    landed = state[STATE_Y] <= 0.0
+    landing_x = float(state[STATE_X])
+    landing_vx = float(state[STATE_VX])
+    landing_vy = float(state[STATE_VY])
+    fuel_remaining = max(0.0, float(state[STATE_M]) - DRY_MASS)
+    success = bool(
+        landed
+        and abs(landing_x) < LANDING_X_TOL
+        and abs(landing_vx) < LANDING_VX_TOL
+        and abs(landing_vy) < LANDING_VY_TOL
+    )
+
+    trajectory_array = np.asarray(history) if keep_trajectory else None
+    return SimulationResult(
+        landing_x=landing_x,
+        landing_vx=landing_vx,
+        landing_vy=landing_vy,
+        fuel_remaining=fuel_remaining,
+        flight_time=elapsed,
+        final_altitude=float(max(0.0, state[STATE_Y])),
+        landed=landed,
+        success=success,
+        optimizer_failures=optimizer_failures,
+        trajectory=trajectory_array,
+    )
+
+
+def run_monte_carlo(
+    runs: int, seed: int, keep_first_trajectory: bool = False
+) -> list[SimulationResult]:
+    if runs < 1:
+        raise ValueError("The number of Monte Carlo runs must be at least 1.")
+    rng = np.random.default_rng(seed)
+    results: list[SimulationResult] = []
+    for i in range(runs):
+        result = run_single_simulation(rng, keep_trajectory=(keep_first_trajectory and i == 0))
+        results.append(result)
+        print(
+            f"Run {i + 1:>4}/{runs}: offset={result.landing_x:>9.2f} m, "
+            f"Vx={result.landing_vx:>8.2f} m/s, Vy={result.landing_vy:>8.2f} m/s, "
+            f"fuel left={result.fuel_remaining:>8.1f} kg, "
+            f"altitude={result.final_altitude:>7.2f} m, "
+            f"success={'YES' if result.success else 'NO'}"
+        )
+    return results
+
+
+def save_results_csv(results: list[SimulationResult], filename: Path) -> None:
+    with filename.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "run",
+                "landing_offset_m",
+                "touchdown_vx_m_s",
+                "touchdown_vy_m_s",
+                "fuel_remaining_kg",
+                "flight_time_s",
+                "final_altitude_m",
+                "landed",
+                "success",
+                "optimizer_nonconvergence_flags",
+            ]
+        )
+        for i, result in enumerate(results, start=1):
+            writer.writerow(
+                [
+                    i,
+                    result.landing_x,
+                    result.landing_vx,
+                    result.landing_vy,
+                    result.fuel_remaining,
+                    result.flight_time,
+                    result.final_altitude,
+                    int(result.landed),
+                    int(result.success),
+                    result.optimizer_failures,
+                ]
+            )
+
+
+def print_summary(results: list[SimulationResult]) -> None:
+    offsets = np.abs([r.landing_x for r in results])
+    vxs = np.abs([r.landing_vx for r in results])
+    vys = np.abs([r.landing_vy for r in results])
+    fuel = np.array([r.fuel_remaining for r in results])
+    success_count = sum(r.success for r in results)
+    failure_count = len(results) - success_count
+    optimizer_failures = sum(r.optimizer_failures for r in results)
+
+    print("\n" + "=" * 58)
+    print(f"KATA-MPC MONTE CARLO SUMMARY (N={len(results)})")
+    print("Success criteria: |x| < 2 m, |Vx| < 3 m/s, |Vy| < 5 m/s")
+    print("=" * 58)
+    print(f"Mission success probability : {100.0 * success_count / len(results):.2f}%")
+    print(f"Mean absolute landing offset: {np.mean(offsets):.3f} m")
+    print(f"Mean |touchdown Vx|         : {np.mean(vxs):.3f} m/s")
+    print(f"Mean |touchdown Vy|         : {np.mean(vys):.3f} m/s")
+    print(f"Mean remaining propellant   : {np.mean(fuel):.1f} kg")
+    print(f"Unique failed landings      : {failure_count}")
+    print(f"MPC optimizer non-convergence flags: {optimizer_failures}")
+    print("=" * 58)
+
+
+def make_plots(results: list[SimulationResult], output_file: Path) -> None:
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise SystemExit(
+            "Matplotlib is required for plotting. Install it with: python -m pip install matplotlib"
+        ) from exc
+
+    offsets = np.abs([r.landing_x for r in results])
+    vxs = np.abs([r.landing_vx for r in results])
+    vys = np.abs([r.landing_vy for r in results])
+
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+    axes[0].hist(offsets, bins=25)
+    axes[0].axvline(LANDING_X_TOL, linestyle="--", label="2 m limit")
+    axes[0].set_title("Absolute landing offset")
+    axes[0].set_xlabel("m")
+    axes[0].legend()
+
+    axes[1].hist(vys, bins=25)
+    axes[1].axvline(LANDING_VY_TOL, linestyle="--", label="5 m/s limit")
+    axes[1].set_title("Absolute vertical touchdown velocity")
+    axes[1].set_xlabel("m/s")
+    axes[1].legend()
+
+    axes[2].hist(vxs, bins=25)
+    axes[2].axvline(LANDING_VX_TOL, linestyle="--", label="3 m/s limit")
+    axes[2].set_title("Absolute horizontal touchdown velocity")
+    axes[2].set_xlabel("m/s")
+    axes[2].legend()
+
+    fig.suptitle("KATA-MPC Monte Carlo landing distributions")
+    fig.tight_layout()
+    fig.savefig(output_file, dpi=180)
+    print(f"Saved histogram figure: {output_file.resolve()}")
+
+    first_trajectory = next((r.trajectory for r in results if r.trajectory is not None), None)
+    if first_trajectory is not None and len(first_trajectory) > 0:
+        trajectory_fig, trajectory_ax = plt.subplots(figsize=(7, 7))
+        trajectory_ax.plot(first_trajectory[:, STATE_X], first_trajectory[:, STATE_Y], label="Rocket path")
+        trajectory_ax.scatter([0.0], [0.0], marker="x", s=90, label="Landing pad")
+        trajectory_ax.set_xlabel("Downrange position x (m)")
+        trajectory_ax.set_ylabel("Altitude y (m)")
+        trajectory_ax.set_title("KATA-MPC first-run trajectory")
+        trajectory_ax.grid(True)
+        trajectory_ax.legend()
+        trajectory_fig.tight_layout()
+        trajectory_path = output_file.with_name("kata_mpc_first_trajectory.png")
+        trajectory_fig.savefig(trajectory_path, dpi=180)
+        print(f"Saved first-run trajectory: {trajectory_path.resolve()}")
+
+    plt.show()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="KATA phased rocket recovery simulation with nonlinear MPC."
+    )
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=1,
+        help="Monte Carlo run count (default: 1; increase after validating runtime and robustness).",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=20261206, help="Random seed for reproducibility."
+    )
+    parser.add_argument(
+        "--no-plot", action="store_true", help="Do not display or save histograms."
+    )
+    parser.add_argument(
+        "--csv", type=str, default="kata_mpc_results.csv", help="CSV output filename."
+    )
+    parser.add_argument(
+        "--figure", type=str, default="kata_mpc_monte_carlo_results.png", help="Plot output filename."
+    )
+    args = parser.parse_args()
+
+    if args.runs < 1:
+        parser.error("--runs must be a positive integer")
+
+    print("KATA-MPC: phased guidance + nonlinear receding-horizon control")
+    print(f"Monte Carlo runs: {args.runs}; seed: {args.seed}")
+    print(
+        f"MPC: {PREDICTION_STEPS * PREDICTION_DT:.1f} s horizon, "
+        f"{PREDICTION_STEPS} prediction steps, {MPC_CONTROL_COUNT} control blocks; "
+        "re-optimisation every 3.0 s above 5 km, 1.5 s from 1-5 km, "
+        "and 1.0 s below 1 km"
+    )
+    print("Model: variable mass, altitude-dependent Isp/density, aerodynamics, wind, sensor noise")
+
+    results = run_monte_carlo(
+        args.runs, args.seed, keep_first_trajectory=not args.no_plot
+    )
+    print_summary(results)
+    save_results_csv(results, Path(args.csv))
+    print(f"Saved run data: {Path(args.csv).resolve()}")
+
+    if not args.no_plot:
+        make_plots(results, Path(args.figure))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("\nSimulation interrupted by user.", file=sys.stderr)
+        raise SystemExit(130)
