@@ -42,6 +42,8 @@ CSV_FIELDS = [
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
+    "optimizer_solve_count", "optimizer_successful_solves",
+    "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
     "error_type", "error_message",
 ]
 
@@ -87,6 +89,11 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "flight_time_s": float(result.flight_time),
         "final_altitude_m": float(result.final_altitude),
         "optimizer_nonconvergence_flags": int(result.optimizer_failures),
+        "optimizer_solve_count": int(result.optimizer_solve_count),
+        "optimizer_successful_solves": int(result.optimizer_successful_solves),
+        "optimizer_total_nfev": int(result.optimizer_total_nfev),
+        "optimizer_total_nit": int(result.optimizer_total_nit),
+        "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
         "error_type": "",
         "error_message": "",
     }
@@ -170,6 +177,22 @@ def build_summary(
     landed = sum(int(row["landed"]) for row in completed)
     solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
+    total_solver_calls = sum(int(row["optimizer_solve_count"]) for row in completed)
+    total_successful_solver_calls = sum(
+        int(row["optimizer_successful_solves"]) for row in completed
+    )
+    total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
+    total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
+    solver_status_counts: dict[str, int] = {}
+    for row in completed:
+        try:
+            run_counts = json.loads(row.get("optimizer_status_counts") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            run_counts = {}
+        for message, count in run_counts.items():
+            solver_status_counts[str(message)] = (
+                solver_status_counts.get(str(message), 0) + int(count)
+            )
 
     def values(field: str) -> list[float]:
         return [float(row[field]) for row in completed]
@@ -203,10 +226,24 @@ def build_summary(
             "flight_time_s": metric_summary(values("flight_time_s")),
         },
         "optimizer_diagnostics": {
+            "total_solver_calls": int(total_solver_calls),
+            "successful_solver_calls": int(total_successful_solver_calls),
+            "solver_calls_with_success_false": int(sum(solver_flags)),
+            "solver_success_rate_percent": (
+                100.0 * total_successful_solver_calls / total_solver_calls
+                if total_solver_calls else None
+            ),
             "total_nonconvergence_flags": int(sum(solver_flags)),
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
+            "total_function_evaluations": int(total_nfev),
+            "total_optimizer_iterations": int(total_nit),
+            "termination_message_counts": dict(sorted(solver_status_counts.items())),
+            "note": (
+                "A success_false result can mean an iteration/function-evaluation cap or a line-search "
+                "failure; inspect termination_message_counts rather than treating all flags as equivalent."
+            ),
         },
         "simulation_errors": [
             {
@@ -599,6 +636,15 @@ def run_experiment(args: argparse.Namespace) -> int:
         f"{summary['optimizer_diagnostics']['trials_with_one_or_more_flags']}"
     )
     print(f"Total optimiser non-convergence flags: {summary['optimizer_diagnostics']['total_nonconvergence_flags']}")
+    print("Solver termination messages:")
+    for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
+        print(f"  {count:>6}  {message}")
+    print(
+        "Solver success rate: "
+        f"{summary['optimizer_diagnostics']['solver_success_rate_percent']:.2f}%"
+        if summary["optimizer_diagnostics"]["solver_success_rate_percent"] is not None
+        else "Solver success rate: n/a"
+    )
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
     if summary.get("average_trajectory_plot", {}).get("error"):
