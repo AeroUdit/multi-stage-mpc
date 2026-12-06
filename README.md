@@ -50,3 +50,29 @@ For a research paper or RSI application, report the exact code version, paramete
 - `results/initial_smoke_test.csv` — one initial smoke-test run, included for traceability only.
 
 The sample CSV is not a Monte Carlo validation dataset. It contains one successful landing with 69 optimiser non-convergence flags; investigate solver convergence before making reliability claims.
+
+## Separate Monte Carlo validation runner
+
+Use `run_kata_monte_carlo.py` to run repeatable trials without changing the controller file. The driver imports and calls the existing `run_single_simulation()` function from `KATA_Base_Framework_MPC.py`; it does not implement a separate dynamics model or controller.
+
+Start with a small batch:
+
+```bash
+python run_kata_monte_carlo.py --runs 5 --seed 20261206
+```
+
+Then increase the sample size after checking run time and optimiser behaviour:
+
+```bash
+python run_kata_monte_carlo.py --runs 100 --seed 20261206 --plot
+```
+
+The runner creates:
+
+- `results/kata_mpc_monte_carlo.csv` — one row per trial, including trial seed, landing state, propellant use, solver non-convergence flags, and any simulation error.
+- `results/kata_mpc_monte_carlo_summary.json` — experiment settings, mission-success estimate, 95% Wilson confidence interval, performance statistics, and optimiser diagnostics.
+- `results/kata_mpc_monte_carlo.png` — histograms when `--plot` is supplied.
+
+Each trial receives a deterministic independent seed derived from the base seed. Re-running with the same base seed reproduces the trial sequence. The runner records the current initial-condition ranges and disturbance parameters in the JSON summary. Those entry-state variations are narrow and should not be described as covering the full rocket entry envelope.
+
+The runner flushes the CSV after each trial, so completed rows remain available if a later run is interrupted. Software exceptions are recorded separately from simulated landing failures. Mission-success probability is calculated over completed simulations and is reported with a Wilson confidence interval; optimiser non-convergence flags must be analysed separately.
