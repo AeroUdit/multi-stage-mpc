@@ -139,3 +139,27 @@ Do not proceed to 500 trials merely because the code compiles. Review the update
 ## Issue register and 500-trial readiness
 
 See [KATA-MPC Issues and 500-Trial Readiness Assessment](docs/KATA_MPC_Issues_and_500_Trial_Readiness.md) for the development issue history, convergence diagnosis, current experiment baseline, model limitations, and the go/no-go criteria for the next 500-trial Monte Carlo batch.
+
+
+## Patched solver diagnostic baseline (10 trials)
+
+The revised L-BFGS-B settings passed the reproducible 10-trial diagnostic on 6 December 2026:
+- 10/10 simulated mission successes; 0 simulation errors.
+- 1,192/1,210 successful solver calls (98.5124%).
+- 3 iteration-limit exits and 15 abnormal line-search exits.
+- 1,210/1,210 valid finite candidate outputs; 0 fallback calls.
+- Mean wall time 27.72 s/trial in the GitHub Actions environment.
+
+The diagnostic data is preserved in:
+- `results/patched_10_trial_diagnostic_summary.json`
+- `results/patched_10_trial_diagnostic.csv`
+
+This supports proceeding to a 500-trial simulation under the same narrow entry-state distribution. It is not flight validation. The 15 abnormal solver exits must still be reported, and the current model treats all 24,000 kg of main plus reserve propellant as usable; the named 2,000 kg reserve is not protected.
+
+Run the 500-trial batch in Codespaces using separate output paths so the 10-trial baseline is not overwritten:
+
+```bash
+python run_kata_monte_carlo.py --runs 500 --seed 20261206 --csv results/kata_mpc_monte_carlo_500.csv --summary results/kata_mpc_monte_carlo_500_summary.json --average-figure results/kata_mpc_average_trajectory_500.png --plot --figure results/kata_mpc_monte_carlo_500.png
+```
+
+At the diagnostic's measured 27.72 seconds per trial, 500 sequential trials are estimated to take about 3 hours 51 minutes in a similar compute environment. Actual runtime depends on the Codespaces machine and optimisation workload.
