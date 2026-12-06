@@ -473,7 +473,7 @@ def run_single_simulation(
     wind_x = float(rng.normal(0.0, WIND_STD))
     optimizer_failures = 0
     elapsed = 0.0
-    history: list[np.ndarray] = []
+    # Include the exact initial state so ensemble trajectories share a common start.\n    history: list[np.ndarray] = [state.copy()] if keep_trajectory else []
 
     while state[STATE_Y] > 0.0 and elapsed < MAX_FLIGHT_TIME:
         # Noisy navigation solution available to the guidance computer.
@@ -522,10 +522,7 @@ def run_single_simulation(
         )
         elapsed += SIMULATION_DT
 
-        if keep_trajectory:
-            history.append(state.copy())
-
-        # Interpolate the final state to the y=0 crossing.
+        # Interpolate the final state to the y=0 crossing before storing it.
         if state[STATE_Y] <= 0.0:
             y_before = previous_state[STATE_Y]
             y_after = state[STATE_Y]
@@ -535,7 +532,12 @@ def run_single_simulation(
             state = previous_state + fraction * (state - previous_state)
             state[STATE_Y] = 0.0
             elapsed -= (1.0 - fraction) * SIMULATION_DT
+            if keep_trajectory:
+                history.append(state.copy())
             break
+
+        if keep_trajectory:
+            history.append(state.copy())
 
     landed = state[STATE_Y] <= 0.0
     landing_x = float(state[STATE_X])
