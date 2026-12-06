@@ -20,6 +20,25 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Compile controller and Monte Carlo runner
         run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py
+      - name: Smoke-test MPC termination diagnostics
+        run: |
+          python - <<'PY'
+          import math
+          import numpy as np
+          import KATA_Base_Framework_MPC as kata
+
+          controller = kata.PoweredDescentMPC()
+          state = np.array([4000.0, 25000.0, -140.0, -90.0, 49600.0, math.pi / 2.0])
+          throttle, tilt = controller.solve(state, wind_estimate=0.0)
+          assert controller.solve_count == 1
+          assert sum(controller.status_counts.values()) == 1
+          assert controller.total_nfev > 0
+          assert 0.0 <= throttle <= 1.0
+          assert abs(tilt) <= kata.MAX_TILT
+          print("MPC solver telemetry smoke test passed.")
+          print("Termination messages:", controller.status_counts)
+          print("Iterations:", controller.total_nit, "function evaluations:", controller.total_nfev)
+          PY
       - name: Smoke-test ensemble average plot
         run: |
           python - <<'PY'
