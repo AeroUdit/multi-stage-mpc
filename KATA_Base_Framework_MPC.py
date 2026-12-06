@@ -88,6 +88,11 @@ class SimulationResult:
     landed: bool
     success: bool
     optimizer_failures: int
+    optimizer_solve_count: int
+    optimizer_successful_solves: int
+    optimizer_total_nfev: int
+    optimizer_total_nit: int
+    optimizer_status_counts: dict[str, int]
     trajectory: Optional[np.ndarray] = None
 
 
@@ -237,6 +242,10 @@ class PoweredDescentMPC:
         self.previous_command = np.array([0.0, 0.0], dtype=float)
         self.last_success = True
         self.solve_count = 0
+        self.successful_solves = 0
+        self.total_nfev = 0
+        self.total_nit = 0
+        self.status_counts: dict[str, int] = {}
 
     def _initial_guess(self, state: np.ndarray, t_go: float) -> np.ndarray:
         # A deliberately conservative initial plan; the optimiser improves it.
@@ -369,7 +378,13 @@ class PoweredDescentMPC:
         )
 
         self.solve_count += 1
+        message = str(getattr(result, "message", "Unknown solver termination")).strip()
+        self.status_counts[message] = self.status_counts.get(message, 0) + 1
+        self.total_nfev += int(getattr(result, "nfev", 0) or 0)
+        self.total_nit += int(getattr(result, "nit", 0) or 0)
         self.last_success = bool(result.success and np.isfinite(result.fun))
+        if self.last_success:
+            self.successful_solves += 1
         if result.x is not None and np.all(np.isfinite(result.x)):
             self.previous_plan = np.asarray(result.x, dtype=float).copy()
             command = self.previous_plan.reshape(MPC_CONTROL_COUNT, 2)[0]
@@ -563,6 +578,11 @@ def run_single_simulation(
         landed=landed,
         success=success,
         optimizer_failures=optimizer_failures,
+        optimizer_solve_count=controller.solve_count,
+        optimizer_successful_solves=controller.successful_solves,
+        optimizer_total_nfev=controller.total_nfev,
+        optimizer_total_nit=controller.total_nit,
+        optimizer_status_counts=dict(controller.status_counts),
         trajectory=trajectory_array,
     )
 
