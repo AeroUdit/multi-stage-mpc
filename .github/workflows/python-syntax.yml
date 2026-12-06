@@ -43,6 +43,53 @@ jobs:
           print("Termination messages:", controller.status_counts)
           print("Iterations:", controller.total_nit, "function evaluations:", controller.total_nfev)
           PY
+      - name: Test invalid-candidate fallback and finite unsuccessful iterate
+        run: |
+          python - <<'PY'
+          import math
+          from types import SimpleNamespace
+          from unittest.mock import patch
+
+          import numpy as np
+          import KATA_Base_Framework_MPC as kata
+
+          state = np.array([4000.0, 25000.0, -140.0, -90.0, 49600.0, math.pi / 2.0])
+
+          invalid_controller = kata.PoweredDescentMPC()
+          invalid_result = SimpleNamespace(
+              x=np.zeros(kata.MPC_CONTROL_COUNT * 2),
+              fun=kata.MPC_INVALID_OBJECTIVE,
+              success=True,
+              message="test invalid-objective sentinel",
+              nfev=1,
+              nit=1,
+          )
+          with patch.object(kata, "minimize", return_value=invalid_result):
+              throttle, tilt = invalid_controller.solve(state, wind_estimate=0.0)
+          assert invalid_controller.fallback_count == 1
+          assert invalid_controller.invalid_candidate_count == 1
+          assert invalid_controller.finite_candidate_count == 0
+          assert throttle == 0.0 and tilt == 0.0
+
+          finite_iterate_controller = kata.PoweredDescentMPC()
+          candidate = np.array([0.6, 0.05] * kata.MPC_CONTROL_COUNT)
+          finite_result = SimpleNamespace(
+              x=candidate,
+              fun=123.0,
+              success=False,
+              message="test iteration-limit finite candidate",
+              nfev=1,
+              nit=kata.MPC_OPTIMIZER_MAXITER,
+          )
+          with patch.object(kata, "minimize", return_value=finite_result):
+              throttle, tilt = finite_iterate_controller.solve(state, wind_estimate=0.0)
+          assert finite_iterate_controller.finite_candidate_count == 1
+          assert finite_iterate_controller.fallback_count == 0
+          assert not finite_iterate_controller.last_success
+          assert abs(throttle - 0.6) < 1e-12
+          assert abs(tilt - 0.05) < 1e-12
+          print("Invalid candidate fallback and finite unsuccessful iterate tests passed.")
+          PY
       - name: Smoke-test ensemble average plot
         run: |
           python - <<'PY'
