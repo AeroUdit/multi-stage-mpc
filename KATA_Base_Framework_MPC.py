@@ -65,6 +65,7 @@ MPC_OPTIMIZER_FTOL = 1e-3
 MPC_OPTIMIZER_GTOL = 1e-5
 MPC_OPTIMIZER_EPS = 1e-4
 MPC_OPTIMIZER_MAXLS = 20
+MPC_INVALID_OBJECTIVE = 1e12
 
 SIMULATION_DT = 0.2             # s
 MAX_FLIGHT_TIME = 240.0         # s
@@ -104,7 +105,7 @@ class SimulationResult:
     optimizer_status_counts: dict[str, int]
     optimizer_finite_candidates: int
     optimizer_fallback_count: int
-    optimizer_nonfinite_candidates: int
+    optimizer_invalid_candidates: int
     trajectory: Optional[np.ndarray] = None
 
 
@@ -260,7 +261,7 @@ class PoweredDescentMPC:
         self.status_counts: dict[str, int] = {}
         self.finite_candidate_count = 0
         self.fallback_count = 0
-        self.nonfinite_candidate_count = 0
+        self.invalid_candidate_count = 0
 
     def _initial_guess(self, state: np.ndarray, t_go: float) -> np.ndarray:
         # A deliberately conservative initial plan; the optimiser improves it.
@@ -364,7 +365,7 @@ class PoweredDescentMPC:
         total_cost += 150.0 * (overspeed / 25.0) ** 2
 
         if not np.isfinite(total_cost):
-            return 1e12
+            return MPC_INVALID_OBJECTIVE
         return float(total_cost)
 
     def solve(self, observed_state: np.ndarray, wind_estimate: float) -> tuple[float, float]:
@@ -406,28 +407,29 @@ class PoweredDescentMPC:
         candidate = getattr(result, "x", None)
         try:
             candidate_array = np.asarray(candidate, dtype=float)
-            candidate_is_finite = (
+            candidate_objective = float(getattr(result, "fun", np.nan))
+            candidate_is_valid = (
                 candidate_array.shape == initial.shape
                 and bool(np.all(np.isfinite(candidate_array)))
-                and bool(np.isfinite(float(getattr(result, "fun", np.nan))))
+                and bool(np.isfinite(candidate_objective))
+                and candidate_objective < MPC_INVALID_OBJECTIVE
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             candidate_array = np.empty(0, dtype=float)
-            candidate_is_finite = False
+            candidate_is_valid = False
 
-        self.last_success = bool(result.success and candidate_is_finite)
-        if candidate_is_finite:
-            # A finite candidate is usable even when L-BFGS-B stopped at its
-            # iteration cap; keep this separate from the solver success flag.
+        self.last_success = bool(result.success and candidate_is_valid)
+        if candidate_is_valid:
+            # A valid candidate is usable even when L-BFGS-B stops at its
+            # iteration cap; keep this distinct from the solver success flag.
             self.finite_candidate_count += 1
             self.previous_plan = candidate_array.copy()
             command = self.previous_plan.reshape(MPC_CONTROL_COUNT, 2)[0]
         else:
-            # Preserve the last validated command if the new candidate or cost
-            # is invalid. Track this explicitly; a mission landing alone does
-            # not prove that every optimiser output was valid.
+            # Reject malformed/non-finite controls and the objective's invalid
+            # sentinel. Preserve the last valid command and count the fallback.
             self.fallback_count += 1
-            self.nonfinite_candidate_count += 1
+            self.invalid_candidate_count += 1
             command = self.previous_command.copy()
             self.last_success = False
 
@@ -626,7 +628,7 @@ def run_single_simulation(
         optimizer_status_counts=dict(controller.status_counts),
         optimizer_finite_candidates=controller.finite_candidate_count,
         optimizer_fallback_count=controller.fallback_count,
-        optimizer_nonfinite_candidates=controller.nonfinite_candidate_count,
+        optimizer_invalid_candidates=controller.invalid_candidate_count,
         trajectory=trajectory_array,
     )
 
