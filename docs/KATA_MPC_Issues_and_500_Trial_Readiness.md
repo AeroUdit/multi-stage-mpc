@@ -107,7 +107,7 @@ git pull origin main
 python run_kata_monte_carlo.py --runs 10 --seed 20261206
 ```
 
-Inspect `results/kata_mpc_monte_carlo_summary.json`. In addition to the termination-message counts and solver success rate, verify that the summary includes the exact solver configuration, finite-candidate calls, fallback calls, and non-finite candidate calls. Finite-candidate calls plus fallback calls must equal total solver calls.
+Inspect `results/kata_mpc_monte_carlo_summary.json`. In addition to the termination-message counts and solver success rate, verify that the summary includes the exact solver configuration, finite-candidate calls, fallback calls, and invalid-candidate calls. Finite-candidate calls plus fallback calls must equal total solver calls.
 
 Do not treat a passing syntax check as proof of solver convergence. The patched-code 10-trial run must be reviewed before starting 500 trials.
 
@@ -157,7 +157,7 @@ The 500-run batch should be approved only after the patched-code 10-trial diagno
 
 1. All ten trials complete without software exceptions.
 2. The JSON summary records the exact solver configuration and non-empty termination-message counts.
-3. Finite-candidate calls plus fallback calls equal total solver calls; fallback calls are inspected and there are no unexplained non-finite objective/candidate events.
+3. Finite-candidate calls plus fallback calls equal total solver calls; fallback calls are inspected and there are no unexplained malformed candidates, non-finite outputs, or invalid-objective sentinel results.
 4. Iteration-limit exits are materially reduced from the former 60.68% of all solver calls, and abnormal line-search exits are no longer unexplained.
 5. Landing accuracy, touchdown velocities, fuel remaining, and runtime remain acceptable relative to the original 10-trial baseline.
 6. The exact commit, configuration, seed, CSV, JSON summary, and plot are preserved.
@@ -271,10 +271,10 @@ The baseline diagnostics established that 733 of 1,208 solver calls (60.68% of a
 
 SciPy documents `maxiter` as the maximum number of algorithm iterations, `eps` as the absolute forward-difference step when no Jacobian is supplied, and `maxls` as the line-search-step limit (default 20). The patched settings are intended to address the two termination patterns observed in the baseline. They must still be evaluated on the same 10-trial seed before the 500-run batch is approved.
 
-The controller now validates the returned control vector's expected shape, finite values, and objective value before retaining it as a candidate. A non-finite or malformed candidate triggers reuse of the previous command and increments explicit counters. The simulation result and Monte Carlo files now report:
+The controller now validates the returned control vector's expected shape and finite values, as well as the objective value. The rollout's 1e12 invalid-objective sentinel is rejected even though it is finite. A malformed, non-finite, or sentinel-valued candidate triggers reuse of the previous command and increments explicit counters. The simulation result and Monte Carlo files now report:
 - finite candidate calls;
 - fallback command calls;
-- non-finite candidate/objective calls;
+- invalid candidate/objective calls;
 - finite-candidate and fallback rates;
 - the exact optimiser configuration used for that run.
 
