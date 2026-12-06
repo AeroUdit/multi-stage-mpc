@@ -68,20 +68,18 @@ In the current controller, if SciPy returns a finite candidate control vector, t
 
 The old summary contains only the aggregate Boolean warning count, so it is not possible to reconstruct the termination-message distribution from that run.
 
-### 3.2 Most likely contributor — not yet proven
+### 3.2 Confirmed primary cause and secondary line-search issue
 
-The current L-BFGS-B call uses:
+The updated baseline diagnostics established that:
 
-- Maximum iterations: 10.
-- Function tolerance: 1e-3.
-- Maximum line-search steps: 8.
-- No explicitly supplied Jacobian; SciPy therefore estimates derivatives numerically.
+- 733 of 1,208 solver calls (60.68%) stopped at the total iteration limit.
+- Those 733 calls represent 98.26% of the 746 unsuccessful solves.
+- 13 calls terminated abnormally in the line search.
+- The original controller used `maxiter=10` and `maxls=8`.
 
-A maximum of ten iterations is a restrictive optimisation budget for a nonlinear receding-horizon problem. It is a strong candidate explanation for a high warning count, particularly if the termination messages say that the iteration limit was reached. The line-search limit is also lower than SciPy's usual default and could matter if the messages indicate line-search termination.
+The ten-iteration cap is therefore the confirmed dominant cause of the warning count. The 13 abnormal line-search exits are a separate smaller issue. The rollout objective contains piecewise and bounded operations, so finite-difference gradients may be less smooth around switching boundaries; this remains a plausible contributor to line-search difficulty, not a proven explanation for every abnormal exit.
 
-The objective contains piecewise or bounded operations. Such features can make numerical finite-difference optimisation less smooth near switching boundaries. This is a plausible contributing factor, not a diagnosed cause.
-
-**Do not change maxiter, maxls, the objective function, or the solver before collecting the termination-message breakdown.** Changing several items at once would make the next experiment harder to interpret.
+The controller has now been patched. The current settings are documented in Appendix B and in the repository README. The next same-seed 10-trial diagnostic must determine whether the changes materially reduce iteration-limit and line-search exits while preserving landing behaviour.
 
 ### 3.3 Diagnostic instrumentation now in the repository
 
@@ -100,30 +98,18 @@ Relevant source files:
 - [Monte Carlo driver](https://github.com/AeroUdit/multi-stage-mpc/blob/main/run_kata_monte_carlo.py)
 - [Repository README](https://github.com/AeroUdit/multi-stage-mpc/blob/main/README.md)
 
-### 3.4 Required diagnostic run
+### 3.4 Patched-code diagnostic run
 
-First update the local Codespaces workspace to the latest repository version, then run the same ten-trial diagnostic experiment with the same seed:
+The repository now runs a repeatable 10-trial diagnostic through GitHub Actions whenever the controller or Monte Carlo runner changes. The same experiment can be run in Codespaces:
 
 ```bash
 git pull origin main
 python run_kata_monte_carlo.py --runs 10 --seed 20261206
 ```
 
-Inspect the generated file:
+Inspect `results/kata_mpc_monte_carlo_summary.json`. In addition to the termination-message counts and solver success rate, verify that the summary includes the exact solver configuration, finite-candidate calls, fallback calls, and non-finite candidate calls. Finite-candidate calls plus fallback calls must equal total solver calls.
 
-`results/kata_mpc_monte_carlo_summary.json`
-
-The updated summary should include the `optimizer_diagnostics` fields:
-
-- `total_solver_calls`
-- `successful_solver_calls`
-- `solver_calls_with_success_false`
-- `solver_success_rate_percent`
-- `total_function_evaluations`
-- `total_optimizer_iterations`
-- `termination_message_counts`
-
-The termination-message object should contain the actual messages and non-zero counts. If it is missing or empty, the diagnostic output is not sufficient for a 500-run decision.
+Do not treat a passing syntax check as proof of solver convergence. The patched-code 10-trial run must be reviewed before starting 500 trials.
 
 ## 4. Development issues and how they were handled
 
