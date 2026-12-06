@@ -383,8 +383,6 @@ class PoweredDescentMPC:
         self.total_nfev += int(getattr(result, "nfev", 0) or 0)
         self.total_nit += int(getattr(result, "nit", 0) or 0)
         self.last_success = bool(result.success and np.isfinite(result.fun))
-        if self.last_success:
-            self.successful_solves += 1
         if result.x is not None and np.all(np.isfinite(result.x)):
             self.previous_plan = np.asarray(result.x, dtype=float).copy()
             command = self.previous_plan.reshape(MPC_CONTROL_COUNT, 2)[0]
@@ -392,6 +390,9 @@ class PoweredDescentMPC:
             # Safe fallback: retain the last finite command, with thrust capped.
             command = self.previous_command.copy()
             self.last_success = False
+
+        if self.last_success:
+            self.successful_solves += 1
 
         command = np.array(
             [
