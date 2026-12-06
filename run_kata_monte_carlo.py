@@ -44,6 +44,8 @@ CSV_FIELDS = [
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
+    "optimizer_finite_candidates", "optimizer_fallback_count",
+    "optimizer_nonfinite_candidates",
     "error_type", "error_message",
 ]
 
@@ -94,6 +96,9 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_total_nfev": int(result.optimizer_total_nfev),
         "optimizer_total_nit": int(result.optimizer_total_nit),
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
+        "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
+        "optimizer_fallback_count": int(result.optimizer_fallback_count),
+        "optimizer_nonfinite_candidates": int(result.optimizer_nonfinite_candidates),
         "error_type": "",
         "error_message": "",
     }
@@ -155,6 +160,15 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "prediction_steps": kata.PREDICTION_STEPS,
             "control_blocks": kata.MPC_CONTROL_COUNT,
         },
+        "optimizer_configuration": {
+            "method": "L-BFGS-B",
+            "maxiter": kata.MPC_OPTIMIZER_MAXITER,
+            "ftol": kata.MPC_OPTIMIZER_FTOL,
+            "gtol": kata.MPC_OPTIMIZER_GTOL,
+            "eps": kata.MPC_OPTIMIZER_EPS,
+            "maxls": kata.MPC_OPTIMIZER_MAXLS,
+            "jacobian": "SciPy forward finite differences (jac=None)",
+        },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
             "absolute_touchdown_vx_m_s_less_than": kata.LANDING_VX_TOL,
@@ -183,6 +197,11 @@ def build_summary(
     )
     total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
+    total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
+    total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
+    total_nonfinite_candidates = sum(
+        int(row["optimizer_nonfinite_candidates"]) for row in completed
+    )
     solver_status_counts: dict[str, int] = {}
     for row in completed:
         try:
@@ -239,10 +258,22 @@ def build_summary(
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
             "total_function_evaluations": int(total_nfev),
             "total_optimizer_iterations": int(total_nit),
+            "finite_candidate_calls": int(total_finite_candidates),
+            "fallback_calls": int(total_fallbacks),
+            "nonfinite_candidate_calls": int(total_nonfinite_candidates),
+            "finite_candidate_rate_percent": (
+                100.0 * total_finite_candidates / total_solver_calls
+                if total_solver_calls else None
+            ),
+            "fallback_rate_percent": (
+                100.0 * total_fallbacks / total_solver_calls
+                if total_solver_calls else None
+            ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "note": (
-                "A success_false result can mean an iteration/function-evaluation cap or a line-search "
-                "failure; inspect termination_message_counts rather than treating all flags as equivalent."
+                "Solver success, finite candidate availability, fallback use, and mission outcome "
+                "are distinct. A finite candidate may be applied after an unsuccessful termination; "
+                "an invalid/nonfinite candidate triggers the retained-command fallback."
             ),
         },
         "simulation_errors": [
@@ -494,6 +525,8 @@ def save_average_trajectory_plot(
         metric_line("Mean flight duration", "flight_time_s", "s"),
         "",
         f"Solver non-convergence flags: {optimizer_data['total_nonconvergence_flags']}",
+        f"Finite candidate calls: {optimizer_data.get('finite_candidate_calls', 0)}",
+        f"Fallback command calls: {optimizer_data.get('fallback_calls', 0)}",
         f"Trials with solver flags: {optimizer_data['trials_with_one_or_more_flags']}",
         f"Mean flags per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
         if optimizer_data["mean_flags_per_completed_trial"] is not None
