@@ -264,6 +264,225 @@ def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
     print(f"Saved histograms: {output_path.resolve()}")
 
 
+def save_average_trajectory_plot(
+    trajectories: list[np.ndarray],
+    rows: list[dict[str, Any]],
+    summary: dict[str, Any],
+    output_path: Path,
+) -> None:
+    """Save the ensemble-mean trajectory and averaged flight/performance metrics.
+
+    Each trajectory is resampled onto a common 0-to-100% flight-progress grid.
+    This handles different trial durations without pretending the arithmetic
+    mean path is itself a dynamically simulated vehicle trajectory.
+    """
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise SystemExit(
+            "Matplotlib is required for the average trajectory plot. "
+            "Install it with: python -m pip install matplotlib"
+        ) from exc
+
+    valid_paths = [
+        np.asarray(path, dtype=float)
+        for path in trajectories
+        if isinstance(path, np.ndarray)
+        and path.ndim == 2
+        and path.shape[0] >= 2
+        and path.shape[1] >= 6
+        and np.all(np.isfinite(path[:, :6]))
+    ]
+    if not valid_paths:
+        raise ValueError("No valid stored trajectories are available to average.")
+
+    progress = np.linspace(0.0, 1.0, 301)
+    resampled_paths = []
+    for path in valid_paths:
+        # The simulator records the exact initial state and the interpolated
+        # ground-contact state. The final integration interval can be shorter,
+        # so normalized progress is used for ensemble alignment.
+        individual_progress = np.linspace(0.0, 1.0, path.shape[0])
+        resampled = np.column_stack([
+            np.interp(progress, individual_progress, path[:, column])
+            for column in range(6)
+        ])
+        resampled_paths.append(resampled)
+
+    ensemble = np.stack(resampled_paths, axis=0)
+    mean_state = np.mean(ensemble, axis=0)
+    std_state = np.std(ensemble, axis=0, ddof=1 if len(valid_paths) > 1 else 0)
+
+    mean_altitude = mean_state[:, kata.STATE_Y]
+    mean_x = mean_state[:, kata.STATE_X]
+    mean_vx = mean_state[:, kata.STATE_VX]
+    mean_vy = mean_state[:, kata.STATE_VY]
+    mean_fuel = np.maximum(0.0, mean_state[:, kata.STATE_M] - kata.DRY_MASS)
+    mean_theta_deg = np.degrees(mean_state[:, kata.STATE_THETA])
+    mean_flight_time = float(np.mean([
+        float(row["flight_time_s"])
+        for row in rows if row.get("status") == "completed"
+    ])) if any(row.get("status") == "completed" for row in rows) else float("nan")
+    mean_elapsed = progress * mean_flight_time
+
+    success_data = summary["mission_success"]
+    optimizer_data = summary["optimizer_diagnostics"]
+    performance = summary["performance_metrics"]
+    interval = success_data["wilson_95_percent_confidence_interval_percent"]
+    interval_text = (
+        f"{interval[0]:.2f}%–{interval[1]:.2f}%"
+        if interval is not None else "not available"
+    )
+
+    def metric_line(label: str, key: str, unit: str) -> str:
+        value = performance[key]["mean"]
+        return f"{label}: {'n/a' if value is None else f'{value:.3f}'} {unit}".rstrip()
+
+    fig, axes = plt.subplots(3, 2, figsize=(15, 15))
+    fig.suptitle(
+        f"KATA-MPC ensemble-average trajectory and flight statistics "
+        f"(N={len(valid_paths)} trajectories)",
+        fontsize=15,
+        fontweight="bold",
+    )
+
+    # Panel 1: Mean downrange/altitude trajectory with one-standard-deviation
+    # envelope across trials at each normalized flight-progress point.
+    ax = axes[0, 0]
+    ax.fill_betweenx(
+        mean_altitude,
+        mean_x - std_state[:, kata.STATE_X],
+        mean_x + std_state[:, kata.STATE_X],
+        alpha=0.20,
+        label="Downrange position ±1 SD",
+    )
+    ax.plot(mean_x, mean_altitude, linewidth=2.2, label="Ensemble mean path")
+    ax.scatter([0.0], [0.0], marker="x", s=90, linewidths=2, label="Landing pad")
+    landing_offsets = [
+        float(row["landing_x_m"])
+        for row in rows if row.get("status") == "completed"
+    ]
+    if landing_offsets:
+        ax.scatter(
+            landing_offsets,
+            np.zeros(len(landing_offsets)),
+            marker="o",
+            s=18,
+            alpha=0.45,
+            label="Individual touchdown points",
+        )
+    ax.set(title="Mean rocket trajectory", xlabel="Downrange position x (m)", ylabel="Altitude y (m)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8)
+
+    # Panel 2: Horizontal velocity profile.
+    ax = axes[0, 1]
+    ax.fill_betweenx(
+        mean_altitude,
+        mean_vx - std_state[:, kata.STATE_VX],
+        mean_vx + std_state[:, kata.STATE_VX],
+        alpha=0.20,
+        label="Horizontal velocity ±1 SD",
+    )
+    ax.plot(mean_vx, mean_altitude, linewidth=2.0, label="Mean vx")
+    ax.axvline(0.0, linewidth=0.8, linestyle="--")
+    ax.set(title="Mean horizontal velocity profile", xlabel="Horizontal velocity vx (m/s)", ylabel="Mean altitude (m)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8)
+
+    # Panel 3: Vertical velocity profile.
+    ax = axes[1, 0]
+    ax.fill_betweenx(
+        mean_altitude,
+        mean_vy - std_state[:, kata.STATE_VY],
+        mean_vy + std_state[:, kata.STATE_VY],
+        alpha=0.20,
+        label="Vertical velocity ±1 SD",
+    )
+    ax.plot(mean_vy, mean_altitude, linewidth=2.0, label="Mean vy")
+    ax.axvline(0.0, linewidth=0.8, linestyle="--")
+    ax.set(title="Mean vertical velocity profile", xlabel="Vertical velocity vy (m/s)", ylabel="Mean altitude (m)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8)
+
+    # Panel 4: Propellant remaining profile.
+    ax = axes[1, 1]
+    ax.fill_betweenx(
+        mean_altitude,
+        np.maximum(0.0, mean_fuel - std_state[:, kata.STATE_M]),
+        mean_fuel + std_state[:, kata.STATE_M],
+        alpha=0.20,
+        label="Propellant remaining ±1 SD",
+    )
+    ax.plot(mean_fuel, mean_altitude, linewidth=2.0, label="Mean propellant remaining")
+    ax.set(title="Mean propellant profile", xlabel="Propellant remaining (kg)", ylabel="Mean altitude (m)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8)
+
+    # Panel 5: Mean body/thrust-axis angle as a function of average elapsed time.
+    ax = axes[2, 0]
+    ax.fill_between(
+        mean_elapsed,
+        mean_theta_deg - np.degrees(std_state[:, kata.STATE_THETA]),
+        mean_theta_deg + np.degrees(std_state[:, kata.STATE_THETA]),
+        alpha=0.20,
+        label="Attitude ±1 SD",
+    )
+    ax.plot(mean_elapsed, mean_theta_deg, linewidth=2.0, label="Mean attitude")
+    ax.set(title="Mean attitude history", xlabel="Average elapsed time (s)", ylabel="Body / thrust-axis angle (deg)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8)
+
+    # Panel 6: A compact summary of all run-level averages and reliability data.
+    ax = axes[2, 1]
+    ax.axis("off")
+    text_lines = [
+        f"Completed trials: {success_data['completed_trials_denominator']}",
+        f"Successful landings: {success_data['successful_trials']}",
+        f"Mission success: {success_data['probability_percent']:.2f}%"
+        if success_data["probability_percent"] is not None else "Mission success: n/a",
+        f"95% Wilson interval: {interval_text}",
+        "",
+        metric_line("Mean |landing offset|", "absolute_landing_offset_m", "m"),
+        metric_line("Mean |touchdown vx|", "absolute_touchdown_vx_m_s", "m/s"),
+        metric_line("Mean |touchdown vy|", "absolute_touchdown_vy_m_s", "m/s"),
+        metric_line("Mean fuel consumed", "fuel_consumed_kg", "kg"),
+        metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
+        metric_line("Mean flight duration", "flight_time_s", "s"),
+        "",
+        f"Solver non-convergence flags: {optimizer_data['total_nonconvergence_flags']}",
+        f"Trials with solver flags: {optimizer_data['trials_with_one_or_more_flags']}",
+        f"Mean flags per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
+        if optimizer_data["mean_flags_per_completed_trial"] is not None
+        else "Mean flags per trial: n/a",
+        "",
+        f"Mean final altitude: {np.mean([float(r['final_altitude_m']) for r in rows if r.get('status') == 'completed']):.3f} m"
+        if any(r.get("status") == "completed" for r in rows)
+        else "Mean final altitude: n/a",
+        f"Trajectory spread shown as ±1 standard deviation (N={len(valid_paths)}).",
+    ]
+    ax.text(
+        0.02, 0.98, "\n".join(text_lines),
+        va="top", ha="left", fontsize=10,
+        family="monospace",
+        bbox={"boxstyle": "round,pad=0.7", "alpha": 0.08},
+    )
+
+    fig.text(
+        0.5, 0.015,
+        "Ensemble mean over normalized flight progress; this arithmetic mean is a statistical summary, "
+        "not a separately simulated dynamically feasible trajectory.",
+        ha="center", fontsize=9,
+    )
+    fig.tight_layout(rect=(0.02, 0.04, 0.98, 0.96))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, dpi=190, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved average trajectory and flight-statistics plot: {output_path.resolve()}")
+
+
 def run_experiment(args: argparse.Namespace) -> int:
     csv_path = Path(args.csv)
     summary_path = Path(args.summary)
@@ -271,6 +490,7 @@ def run_experiment(args: argparse.Namespace) -> int:
     summary_path.parent.mkdir(parents=True, exist_ok=True)
 
     rows: list[dict[str, Any]] = []
+    trajectories: list[np.ndarray] = []
     start = time.perf_counter()
     interrupted = False
 
@@ -300,7 +520,9 @@ def run_experiment(args: argparse.Namespace) -> int:
                 rng = np.random.default_rng(seed)
                 trial_start = time.perf_counter()
                 try:
-                    result = kata.run_single_simulation(rng, keep_trajectory=False)
+                    result = kata.run_single_simulation(rng, keep_trajectory=True)
+                    if result.trajectory is not None:
+                        trajectories.append(result.trajectory)
                     row = result_to_row(trial, seed, result)
                     outcome = (
                         "SUCCESS" if result.success else
@@ -334,6 +556,21 @@ def run_experiment(args: argparse.Namespace) -> int:
     elapsed = time.perf_counter() - start
     summary = build_summary(rows, args.seed, args.runs, elapsed)
     summary["execution"]["interrupted"] = interrupted
+    average_figure_path = Path(args.average_figure)
+    try:
+        save_average_trajectory_plot(trajectories, rows, summary, average_figure_path)
+        summary["average_trajectory_plot"] = {
+            "file": str(average_figure_path),
+            "trajectories_included": len(trajectories),
+            "alignment": "normalized flight progress from 0 to 100 percent",
+            "spread": "plus/minus one standard deviation across trials",
+        }
+    except Exception as exc:
+        summary["average_trajectory_plot"] = {
+            "file": str(average_figure_path),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+        print(f"Could not generate average trajectory plot: {exc}", file=sys.stderr)
     with summary_path.open("w", encoding="utf-8") as handle:
         json.dump(summary, handle, indent=2, allow_nan=False)
         handle.write("\n")
@@ -360,6 +597,10 @@ def run_experiment(args: argparse.Namespace) -> int:
     print(f"Total optimiser non-convergence flags: {summary['optimizer_diagnostics']['total_nonconvergence_flags']}")
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
+    if summary.get("average_trajectory_plot", {}).get("error"):
+        print(f"Average trajectory plot error: {summary['average_trajectory_plot']['error']}")
+    else:
+        print(f"Average trajectory plot: {average_figure_path.resolve()}")
     print("=" * 66)
 
     if args.plot:
@@ -379,6 +620,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--summary", default="results/kata_mpc_monte_carlo_summary.json", help="Summary JSON path.")
     parser.add_argument("--plot", action="store_true", help="Save histograms as a PNG.")
     parser.add_argument("--figure", default="results/kata_mpc_monte_carlo.png", help="Histogram PNG path.")
+    parser.add_argument("--average-figure", default="results/kata_mpc_average_trajectory.png", help="Ensemble-average trajectory and telemetry PNG path.")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be at least 1")
