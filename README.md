@@ -94,3 +94,15 @@ python run_kata_monte_carlo.py --runs 10 --seed 20261206
 ```
 
 The average trajectory plot is generated automatically; `--plot` additionally generates the three performance histograms. You can change its destination with `--average-figure`.
+
+### Commit generated results from Codespaces
+
+The simulation writes output files into the Codespaces workspace under `results/`. To publish a run's outputs to the GitHub repository, open the Codespaces terminal after the run finishes and execute:
+
+```bash
+git add results/kata_mpc_average_trajectory.png results/kata_mpc_monte_carlo.csv results/kata_mpc_monte_carlo_summary.json
+git commit -m "Add KATA-MPC Monte Carlo results"
+git push
+```
+
+The controller and Monte Carlo runner are syntax-checked automatically by the GitHub Actions workflow in `.github/workflows/python-syntax.yml`.
