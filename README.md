@@ -76,3 +76,21 @@ The runner creates:
 Each trial receives a deterministic independent seed derived from the base seed. Re-running with the same base seed reproduces the trial sequence. The runner records the current initial-condition ranges and disturbance parameters in the JSON summary. Those entry-state variations are narrow and should not be described as covering the full rocket entry envelope.
 
 The runner flushes the CSV after each trial, so completed rows remain available if a later run is interrupted. Software exceptions are recorded separately from simulated landing failures. Mission-success probability is calculated over completed simulations and is reported with a Wilson confidence interval; optimiser non-convergence flags must be analysed separately.
+
+## Ensemble-average trajectory output
+
+The Monte Carlo runner now stores the full state history for every completed trial and automatically writes an ensemble-average figure after the run:
+
+- `results/kata_mpc_average_trajectory.png` — average downrange/altitude path, mean horizontal and vertical velocity profiles, mean propellant remaining, mean attitude history, and summary statistics for landing accuracy, fuel, flight duration, mission-success confidence interval, and optimiser non-convergence.
+- The trajectory panels show a `±1 standard deviation` spread across trials.
+- Individual trajectories are aligned by normalized flight progress (0–100%), because runs can have different flight durations. The plotted arithmetic mean is a statistical ensemble summary, not a separately simulated dynamically feasible trajectory.
+- All completed simulation trials with valid stored trajectories are included, including landings outside the acceptance limits. Software-error trials are excluded and remain listed in the summary JSON.
+- The controller records the exact initial state and interpolated ground-contact state when trajectory recording is enabled.
+
+Run as before:
+
+```bash
+python run_kata_monte_carlo.py --runs 10 --seed 20261206
+```
+
+The average trajectory plot is generated automatically; `--plot` additionally generates the three performance histograms. You can change its destination with `--average-figure`.
