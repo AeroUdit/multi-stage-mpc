@@ -1,18 +1,3 @@
-"""KATA-MPC: phased rocket-recovery guidance with nonlinear MPC.
-
-This version implements an actual receding-horizon controller in the powered
-phase.  It is a 2-D research simulation, not flight-certified guidance software.
-
-Dependencies:
-    python -m pip install numpy scipy matplotlib
-
-Examples:
-    python KATA_Base_Framework_MPC.py --runs 1 --no-plot
-    python KATA_Base_Framework_MPC.py --runs 10 --seed 20261206 --no-plot
-
-The default run count is deliberately small for development. Increase --runs
-only after checking the model assumptions and validating the controller.
-"""
 
 from __future__ import annotations
 
