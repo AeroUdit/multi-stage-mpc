@@ -33,6 +33,10 @@ jobs:
           assert controller.solve_count == 1
           assert sum(controller.status_counts.values()) == 1
           assert controller.total_nfev > 0
+          assert controller.finite_candidate_count + controller.fallback_count == 1
+          assert controller.nonfinite_candidate_count == controller.fallback_count
+          assert kata.MPC_OPTIMIZER_MAXITER == 30
+          assert kata.MPC_OPTIMIZER_MAXLS == 20
           assert 0.0 <= throttle <= 1.0
           assert abs(tilt) <= kata.MAX_TILT
           print("MPC solver telemetry smoke test passed.")
