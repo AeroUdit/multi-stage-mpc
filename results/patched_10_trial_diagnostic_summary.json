@@ -1,0 +1,137 @@
+{
+  "experiment": {
+    "controller": "KATA_Base_Framework_MPC.py",
+    "driver": "run_kata_monte_carlo.py",
+    "base_random_seed": 20261206,
+    "requested_trials": 10,
+    "initial_conditions": {
+      "x_m": {"mean": 4000.0, "standard_deviation": 50.0},
+      "altitude_m": {"mean": 25000.0, "standard_deviation": 50.0},
+      "vx_m_s": {"mean": -140.0, "standard_deviation": 2.0},
+      "vy_m_s": {"mean": -90.0, "standard_deviation": 2.0}
+    },
+    "disturbances": {
+      "wind_stationary_std_m_s": 15.0,
+      "wind_correlation_time_s": 5.0,
+      "sensor_position_std_m": 0.5,
+      "sensor_velocity_std_m_s": 0.05
+    },
+    "simulation": {
+      "time_step_s": 0.2,
+      "maximum_flight_time_s": 240.0,
+      "prediction_horizon_s": 6.0,
+      "prediction_steps": 12,
+      "control_blocks": 3
+    },
+    "optimizer_configuration": {
+      "method": "L-BFGS-B",
+      "maxiter": 30,
+      "ftol": 0.001,
+      "gtol": 1e-05,
+      "eps": 0.0001,
+      "maxls": 20,
+      "jacobian": "SciPy forward finite differences (jac=None)"
+    },
+    "success_criteria": {
+      "absolute_landing_offset_m_less_than": 2.0,
+      "absolute_touchdown_vx_m_s_less_than": 3.0,
+      "absolute_touchdown_vy_m_s_less_than": 5.0
+    },
+    "scope_note": "The entry-state distributions above are the narrow variations currently hard-coded in the controller; they do not represent a broad rocket entry envelope."
+  },
+  "execution": {
+    "completed_trials": 10,
+    "simulation_errors": 0,
+    "elapsed_wall_time_s": 277.192687416,
+    "mean_wall_time_per_completed_trial_s": 27.7192687416,
+    "interrupted": false
+  },
+  "mission_success": {
+    "successful_trials": 10,
+    "completed_trials_denominator": 10,
+    "probability_percent": 100.0,
+    "wilson_95_percent_confidence_interval_percent": [
+      72.24672001371107,
+      99.99999999999999
+    ],
+    "landed_trials": 10,
+    "landed_but_outside_success_criteria": 0,
+    "trials_not_landed": 0
+  },
+  "performance_metrics": {
+    "absolute_landing_offset_m": {
+      "mean": 0.12604954544596675,
+      "standard_deviation": 0.10452112276148214,
+      "median": 0.08659138898343323,
+      "p95": 0.30337641301370166,
+      "maximum": 0.31720241370976665
+    },
+    "absolute_touchdown_vx_m_s": {
+      "mean": 0.04609001370910328,
+      "standard_deviation": 0.03803490644073712,
+      "median": 0.032236842565499566,
+      "p95": 0.10713778802058294,
+      "maximum": 0.11477014263515219
+    },
+    "absolute_touchdown_vy_m_s": {
+      "mean": 2.10285230105224,
+      "standard_deviation": 0.7919421129082743,
+      "median": 1.8593015556659032,
+      "p95": 3.2430585961980154,
+      "maximum": 4.356010055672223
+    },
+    "fuel_consumed_kg": {
+      "mean": 22774.82969569962,
+      "standard_deviation": 842.2264399787865,
+      "median": 22718.5548237365,
+      "p95": 23816.26717481496,
+      "maximum": 23993.22767956434
+    },
+    "fuel_remaining_kg": {
+      "mean": 1225.1703043003818,
+      "standard_deviation": 842.2264399787865,
+      "median": 1281.4451762635,
+      "p95": 2095.5539570832593,
+      "maximum": 2096.072615557616
+    },
+    "flight_time_s": {
+      "mean": 206.5094014146614,
+      "standard_deviation": 12.057060260041014,
+      "median": 205.7425856602364,
+      "p95": 221.5481765256062,
+      "maximum": 224.16427697357634
+    }
+  },
+  "optimizer_diagnostics": {
+    "total_solver_calls": 1210,
+    "successful_solver_calls": 1192,
+    "solver_calls_with_success_false": 18,
+    "solver_success_rate_percent": 98.51239669421487,
+    "total_nonconvergence_flags": 18,
+    "mean_flags_per_completed_trial": 1.8,
+    "trials_with_one_or_more_flags": 8,
+    "percent_trials_with_one_or_more_flags": 80.0,
+    "total_function_evaluations": 136318,
+    "total_optimizer_iterations": 13527,
+    "finite_candidate_calls": 1210,
+    "fallback_calls": 0,
+    "invalid_candidate_calls": 0,
+    "finite_candidate_rate_percent": 100.0,
+    "fallback_rate_percent": 0.0,
+    "termination_message_counts": {
+      "ABNORMAL:": 15,
+      "CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL": 10,
+      "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH": 1182,
+      "STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT": 3
+    },
+    "note": "Solver success, valid candidate availability, fallback use, and mission outcome are distinct. A valid candidate may be applied after an unsuccessful termination; a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+  },
+  "simulation_errors": [],
+  "interpretation_warning": "Report success probability with its confidence interval and solver diagnostics. Simulation errors are excluded from the completed-trial denominator and listed separately. These are simulation results, not flight validation.",
+  "average_trajectory_plot": {
+    "file": "results/ci_kata_mpc_average_trajectory.png",
+    "trajectories_included": 10,
+    "alignment": "normalized flight progress from 0 to 100 percent",
+    "spread": "plus/minus one standard deviation across trials"
+  }
+}
