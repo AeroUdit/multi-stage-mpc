@@ -28,6 +28,10 @@ from typing import Any
 
 import numpy as np
 
+# Select a non-interactive backend before the controller imports pyplot.
+import matplotlib
+matplotlib.use("Agg")
+
 import KATA_Base_Framework_MPC as kata
 
 
