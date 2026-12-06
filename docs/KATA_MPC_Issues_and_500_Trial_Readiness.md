@@ -214,3 +214,56 @@ The result files are generated locally by the experiment; they are not automatic
 ---
 
 **Research-integrity note:** This document distinguishes software execution, optimiser termination, simulated mission success, statistical uncertainty, and physical validation. They are different claims and should not be conflated in an RSI application or research report.
+
+
+## Appendix A. Results of the updated 10-trial optimiser diagnostic
+
+**Diagnostic run received:** 6 December 2026  
+**Base seed:** 20261206  
+**Trial count:** 10  
+**Result:** 10/10 simulated mission successes; 0 simulation errors.
+
+The updated telemetry resolves the main uncertainty from the preceding report. There were 1,208 MPC optimiser calls:
+- 462 successful solver calls (38.245%).
+- 746 unsuccessful solver calls (61.755%).
+- 733 calls terminated with `STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT`.
+- 13 calls returned `ABNORMAL:`.
+- 452 calls converged by relative reduction of the objective function.
+- 10 calls converged by the projected-gradient criterion.
+
+The 733 iteration-limit messages account for **98.26% of all unsuccessful solver calls** and **60.68% of all solver calls**. The current source sets `maxiter=10`; this is now confirmed as the dominant cause of the non-convergence warning count, rather than merely a hypothesis.
+
+The 13 `ABNORMAL:` messages are a separate issue. In L-BFGS-B, the ABNORMAL status denotes abnormal termination in the line search. It represents approximately 1.08% of all solver calls and 1.74% of unsuccessful calls. It should be investigated after the iteration-budget issue is tested, rather than conflated with the iteration-limit exits.
+
+Despite the optimiser warning frequency, all ten closed-loop simulation trials met the mission-success criteria. This is possible because the current controller retains and applies a finite returned control vector even when SciPy reports `success=False`. Mission success and numerical optimiser convergence are therefore different metrics. The 10/10 landing result remains a valid result for this simulation sample, but it does not establish that most optimiser solves converged.
+
+### Updated readiness decision
+
+**NO-GO for the 500-trial batch using the current optimiser configuration.**
+
+The optimiser success rate of 38.25% is too low to treat the current configuration as a stable, well-characterised basis for the planned large Monte Carlo evidence. A 500-run batch at these settings would be expected to accumulate a large number of iteration-limit exits, making its interpretation and computational efficiency unnecessarily weak.
+
+### Next controlled diagnostic
+
+Change only the L-BFGS-B iteration cap from 10 to 50 for an initial diagnostic comparison:
+
+```python
+options={"maxiter": 50, "ftol": 1e-3, "maxls": 8},
+```
+
+Keep the other optimiser settings, vehicle parameters, initial-condition distributions, and random seed unchanged for the next 10-trial comparison. This is a proposed diagnostic setting, not a claim that 50 iterations is necessarily optimal or that it will eliminate all warnings. It allows the optimiser a larger iteration budget while isolating the effect of that parameter.
+
+After the rerun, compare:
+- solver success rate and termination-message counts;
+- number of iteration-limit and abnormal line-search exits;
+- landing success and touchdown metrics;
+- fuel consumed and remaining;
+- total function evaluations, iterations, and wall-clock runtime.
+
+If iteration-limit exits fall substantially and landing performance remains acceptable, assess whether the increased solve cost is reasonable. If abnormal line-search exits remain, investigate them separately, including objective scaling, finite-difference sensitivity, and whether the line-search limit should be tested against SciPy's default of 20.
+
+Do not proceed to 500 trials until the next diagnostic demonstrates a materially improved and understood solver termination profile. Retain the old 10-iteration run as a baseline; do not overwrite or omit its warnings from the research record.
+
+### Updated interpretation of the 10-run statistics
+
+The mission success estimate remains 10/10 (100%), with the 95% Wilson confidence interval 72.25%–100%. The trial sample is small, and the tested initial-state distribution remains narrow. These results must be described as numerical simulation results, not flight validation or evidence of broad entry-envelope robustness.
