@@ -1,4 +1,4 @@
-name: Python syntax check
+name: Python validation
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  compile:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -16,5 +16,53 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
       - name: Compile controller and Monte Carlo runner
         run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py
+      - name: Smoke-test ensemble average plot
+        run: |
+          python - <<'PY'
+          import numpy as np
+          from pathlib import Path
+          import run_kata_monte_carlo as mc
+
+          progress = np.linspace(0.0, 1.0, 25)
+          trajectory = np.column_stack([
+              4000.0 * (1.0 - progress),
+              25000.0 * (1.0 - progress),
+              -140.0 * (1.0 - progress),
+              -90.0 * (1.0 - progress),
+              49600.0 - 1000.0 * progress,
+              np.full_like(progress, np.pi / 2.0),
+          ])
+          rows = [
+              {"status": "completed", "flight_time_s": 200.0, "landing_x_m": 0.1, "final_altitude_m": 0.0},
+              {"status": "completed", "flight_time_s": 202.0, "landing_x_m": -0.1, "final_altitude_m": 0.0},
+          ]
+          summary = {
+              "mission_success": {
+                  "completed_trials_denominator": 2,
+                  "successful_trials": 2,
+                  "probability_percent": 100.0,
+                  "wilson_95_percent_confidence_interval_percent": [34.2, 100.0],
+              },
+              "optimizer_diagnostics": {
+                  "total_nonconvergence_flags": 2,
+                  "trials_with_one_or_more_flags": 2,
+                  "mean_flags_per_completed_trial": 1.0,
+              },
+              "performance_metrics": {
+                  "absolute_landing_offset_m": {"mean": 0.1},
+                  "absolute_touchdown_vx_m_s": {"mean": 0.1},
+                  "absolute_touchdown_vy_m_s": {"mean": 1.8},
+                  "fuel_consumed_kg": {"mean": 22000.0},
+                  "fuel_remaining_kg": {"mean": 2000.0},
+                  "flight_time_s": {"mean": 201.0},
+              },
+          }
+          output = Path("/tmp/kata_average_trajectory_smoke.png")
+          mc.save_average_trajectory_plot([trajectory, trajectory], rows, summary, output)
+          assert output.exists() and output.stat().st_size > 0
+          print(f"Average trajectory plot smoke test passed: {output.stat().st_size} bytes")
+          PY
