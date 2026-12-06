@@ -57,6 +57,15 @@ MPC_CONTROL_COUNT = PREDICTION_STEPS // CONTROL_BLOCK_STEPS
 PREDICTION_DT = 0.5             # s
 MPC_UPDATE_INTERVAL = 3.0       # s, high-altitude baseline; reduced near touchdown
 
+# L-BFGS-B settings. The former maxiter=10 cap caused most MPC solves to stop
+# before convergence. A larger iteration budget, the library-default line
+# search allowance, and a more useful forward-difference step are used here.
+MPC_OPTIMIZER_MAXITER = 30
+MPC_OPTIMIZER_FTOL = 1e-3
+MPC_OPTIMIZER_GTOL = 1e-5
+MPC_OPTIMIZER_EPS = 1e-4
+MPC_OPTIMIZER_MAXLS = 20
+
 SIMULATION_DT = 0.2             # s
 MAX_FLIGHT_TIME = 240.0         # s
 
@@ -93,6 +102,9 @@ class SimulationResult:
     optimizer_total_nfev: int
     optimizer_total_nit: int
     optimizer_status_counts: dict[str, int]
+    optimizer_finite_candidates: int
+    optimizer_fallback_count: int
+    optimizer_nonfinite_candidates: int
     trajectory: Optional[np.ndarray] = None
 
 
@@ -246,6 +258,9 @@ class PoweredDescentMPC:
         self.total_nfev = 0
         self.total_nit = 0
         self.status_counts: dict[str, int] = {}
+        self.finite_candidate_count = 0
+        self.fallback_count = 0
+        self.nonfinite_candidate_count = 0
 
     def _initial_guess(self, state: np.ndarray, t_go: float) -> np.ndarray:
         # A deliberately conservative initial plan; the optimiser improves it.
@@ -374,7 +389,13 @@ class PoweredDescentMPC:
             args=(observed_state, wind_estimate, t_go),
             method="L-BFGS-B",
             bounds=bounds,
-            options={"maxiter": 10, "ftol": 1e-3, "maxls": 8},
+            options={
+                "maxiter": MPC_OPTIMIZER_MAXITER,
+                "ftol": MPC_OPTIMIZER_FTOL,
+                "gtol": MPC_OPTIMIZER_GTOL,
+                "eps": MPC_OPTIMIZER_EPS,
+                "maxls": MPC_OPTIMIZER_MAXLS,
+            },
         )
 
         self.solve_count += 1
@@ -382,12 +403,31 @@ class PoweredDescentMPC:
         self.status_counts[message] = self.status_counts.get(message, 0) + 1
         self.total_nfev += int(getattr(result, "nfev", 0) or 0)
         self.total_nit += int(getattr(result, "nit", 0) or 0)
-        self.last_success = bool(result.success and np.isfinite(result.fun))
-        if result.x is not None and np.all(np.isfinite(result.x)):
-            self.previous_plan = np.asarray(result.x, dtype=float).copy()
+        candidate = getattr(result, "x", None)
+        try:
+            candidate_array = np.asarray(candidate, dtype=float)
+            candidate_is_finite = (
+                candidate_array.shape == initial.shape
+                and bool(np.all(np.isfinite(candidate_array)))
+                and bool(np.isfinite(float(getattr(result, "fun", np.nan))))
+            )
+        except (TypeError, ValueError):
+            candidate_array = np.empty(0, dtype=float)
+            candidate_is_finite = False
+
+        self.last_success = bool(result.success and candidate_is_finite)
+        if candidate_is_finite:
+            # A finite candidate is usable even when L-BFGS-B stopped at its
+            # iteration cap; keep this separate from the solver success flag.
+            self.finite_candidate_count += 1
+            self.previous_plan = candidate_array.copy()
             command = self.previous_plan.reshape(MPC_CONTROL_COUNT, 2)[0]
         else:
-            # Safe fallback: retain the last finite command, with thrust capped.
+            # Preserve the last validated command if the new candidate or cost
+            # is invalid. Track this explicitly; a mission landing alone does
+            # not prove that every optimiser output was valid.
+            self.fallback_count += 1
+            self.nonfinite_candidate_count += 1
             command = self.previous_command.copy()
             self.last_success = False
 
@@ -584,6 +624,9 @@ def run_single_simulation(
         optimizer_total_nfev=controller.total_nfev,
         optimizer_total_nit=controller.total_nit,
         optimizer_status_counts=dict(controller.status_counts),
+        optimizer_finite_candidates=controller.finite_candidate_count,
+        optimizer_fallback_count=controller.fallback_count,
+        optimizer_nonfinite_candidates=controller.nonfinite_candidate_count,
         trajectory=trajectory_array,
     )
 
