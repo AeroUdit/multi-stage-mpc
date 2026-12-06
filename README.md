@@ -107,19 +107,33 @@ git push
 
 The controller and Monte Carlo runner are syntax-checked automatically by the GitHub Actions workflow in `.github/workflows/python-syntax.yml`.
 
-## MPC optimiser termination diagnostics
+## MPC optimiser convergence correction and diagnostics
 
-Each MPC solve now records SciPy's actual termination message, plus iteration and function-evaluation counts. The Monte Carlo CSV contains per-trial diagnostic fields, and the JSON summary aggregates the termination-message frequencies and solver success rate.
+Each MPC solve records SciPy's termination message, iteration count, function evaluations, and whether the returned control candidate is finite. The Monte Carlo CSV records these values per trial; the JSON summary aggregates them.
 
-The current controller still uses L-BFGS-B with `maxiter=10`, `ftol=1e-3`, and `maxls=8`. The iteration cap is deliberately small and is a likely contributor to the previous non-convergence count. The earlier run only stored a Boolean failure count, so its 746 flags cannot be retrospectively separated into iteration-limit, line-search, or other exit reasons.
+The confirmed previous failure mode was the restrictive `maxiter=10` cap: 733 of 1,208 calls stopped at the iteration limit in the 10-trial baseline. The controller has now been updated to use the following L-BFGS-B configuration:
 
-For the next diagnostic run, keep the controller settings unchanged so the new message counts identify the current failure modes:
+| Option | Current value | Purpose |
+|---|---:|---|
+| `maxiter` | 30 | Gives the optimiser up to three times the previous iteration budget |
+| `ftol` | 1e-3 | Relative objective-reduction stopping tolerance |
+| `gtol` | 1e-5 | Projected-gradient stopping tolerance |
+| `eps` | 1e-4 | Absolute forward finite-difference step because `jac=None` |
+| `maxls` | 20 | Restores SciPy's documented default line-search allowance |
+
+The larger finite-difference step is intended to make numerical gradients less sensitive to round-off in this piecewise rollout objective. The maximum iteration budget and line-search allowance address the two observed termination patterns. These changes are hypotheses to validate experimentally; they do not guarantee every solve will converge.
+
+The controller now checks that the result vector has the expected shape and contains only finite values, and that the objective value is finite, before accepting the candidate. If those checks fail, it reuses the previous command and increments explicit fallback counters. This behaviour is not a flight-safety certification; fallback use must be reported and reviewed.
+
+### Reproduce the 10-trial diagnostic
 
 ```bash
 python run_kata_monte_carlo.py --runs 10 --seed 20261206
 ```
 
-Inspect `optimizer_diagnostics.termination_message_counts` in the JSON summary before changing the solver settings. Do not report all optimiser flags as equivalent failures: a finite iterate can be returned with `success=False`, and the current controller uses that finite candidate while marking the solve unsuccessful. The message, finite-candidate validity, actual landing result, and constraint behaviour must be examined separately.
+The summary records the exact optimiser configuration, termination-message counts, solver success rate, finite-candidate count, fallback count, and fallback rate. A dedicated GitHub Actions workflow also runs this 10-trial diagnostic after controller/runner changes and stores the CSV, JSON summary, and average-trajectory plot as a workflow artifact.
+
+Do not proceed to 500 trials merely because the code compiles. Review the updated 10-trial diagnostic first: check for zero simulation errors, all requested trials completed, the new termination-message distribution, valid candidate/fallback accounting, and acceptable landing, fuel, and runtime metrics. The trial results remain limited to the narrow configured initial-condition distribution and do not constitute flight validation.
 
 
 ## Issue register and 500-trial readiness
