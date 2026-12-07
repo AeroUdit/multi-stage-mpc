@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, gfold-inspired-guidance-rework]
 
 jobs:
   validate:
@@ -19,7 +19,36 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile controller and Monte Carlo runner
-        run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py
+        run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py gfold_mpc.py
+      - name: Smoke-test G-FOLD-inspired SOCP and physical constraints
+        run: |
+          python - <<'PY'
+          import math
+          import numpy as np
+          import cvxpy as cp
+          import KATA_Base_Framework_MPC as kata
+          from gfold_mpc import GfoldPoweredDescentMPC
+
+          assert cp.CLARABEL in cp.installed_solvers()
+          mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+          state = np.array([10.0, 500.0, -2.0, -5.0, mass, math.pi / 2.0])
+          controller = GfoldPoweredDescentMPC()
+          solution, status, iterations = controller._solve_fixed_time(
+              state, tf=20.0, wind_estimate=0.0
+          )
+          assert solution is not None, status
+          assert solution.terminal_position_error_m <= controller.TERMINAL_POSITION_TOL_M
+          assert solution.terminal_velocity_error_m_s <= controller.TERMINAL_VELOCITY_TOL_M_S
+          assert solution.max_slew_excess_rad <= math.radians(controller.SLEW_TOL_DEG)
+          assert 0.0 <= solution.throttle <= 1.0
+          assert abs(solution.tilt) <= kata.MAX_TILT
+          assert np.all(np.isfinite(solution.predicted_states))
+          assert np.all(solution.predicted_states[:, 4] >= kata.DRY_MASS + kata.RESERVE_FUEL_START - 1e-2)
+          assert iterations > 0
+          print("G-FOLD SOCP smoke test passed:", status, "iterations:", iterations)
+          print("terminal errors:", solution.terminal_position_error_m,
+                solution.terminal_velocity_error_m_s)
+          PY
       - name: Smoke-test MPC termination diagnostics
         run: |
           python - <<'PY'
