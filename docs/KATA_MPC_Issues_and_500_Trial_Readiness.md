@@ -749,7 +749,7 @@ The main convex constraints include:
 - A lower bound on log mass corresponding to dry mass.
 - Fixed-time terminal position \([0,0]\) and terminal velocity \([0,-1.8]\) m/s.
 
-The reserve penalty remains soft; 2,000 kg is not a hard protected residual. The planner tests a finite set of candidate times around the current ballistic time-to-go and performs up to three sequential aerodynamic-reference updates. A warm start is shifted by interpolation in elapsed physical time, instead of discarding a fixed control block when the update interval changes.
+The reserve penalty remains soft; 2,000 kg is not a hard protected residual. The planner tests a finite set of candidate times around the current ballistic time-to-go and performs up to four sequential aerodynamic-reference updates and accepts a plan only after the maximum reference aerodynamic-acceleration change is within 1.0 m/s². A warm start is shifted by interpolation in elapsed physical time, instead of discarding a fixed control block when the update interval changes.
 
 ### J.3 Findings from the prior audit and implemented changes
 
