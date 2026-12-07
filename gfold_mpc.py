@@ -81,26 +81,34 @@ class GfoldPoweredDescentMPC:
     def _average_actuator_axis(
         current_tilt: float, commanded_tilt: float, hold_time_s: float
     ) -> tuple[np.ndarray, float]:
-        """Exact mean thrust axis during a rate-limited ramp and hold."""
-        theta0 = math.pi / 2.0 - float(current_tilt)
-        theta1 = math.pi / 2.0 - float(commanded_tilt)
-        delta = theta1 - theta0
-        omega = kata.MAX_GIMBAL_RATE
-        duration = max(float(hold_time_s), 1e-9)
-        ramp_time = min(duration, abs(delta) / max(omega, 1e-9))
-        if ramp_time <= 1e-12:
-            average = np.array([math.cos(theta0), math.sin(theta0)])
-            return average, math.atan2(float(average[0]), float(average[1]))
+        """Integrate the simulator's rate-saturated first-order actuator law."""
+        dt = kata.SIMULATION_DT
+        duration = max(float(hold_time_s), dt)
+        steps = int(round(duration / dt))
+        if abs(steps * dt - duration) > 1e-8:
+            raise ValueError("Guidance hold time must be a multiple of SIMULATION_DT")
 
-        sign = 1.0 if delta >= 0.0 else -1.0
-        theta_end = theta0 + sign * omega * ramp_time
-        ramp_integral = np.array([
-            (math.sin(theta_end) - math.sin(theta0)) / (sign * omega),
-            (math.cos(theta0) - math.cos(theta_end)) / (sign * omega),
-        ])
-        hold_duration = max(0.0, duration - ramp_time)
-        held_axis = np.array([math.cos(theta1), math.sin(theta1)])
-        average = (ramp_integral + hold_duration * held_axis) / duration
+        theta = math.pi / 2.0 - float(current_tilt)
+        theta_target = math.pi / 2.0 - float(commanded_tilt)
+        integral = np.zeros(2, dtype=float)
+        for _ in range(steps):
+            k1 = float(np.clip(
+                theta_target - theta,
+                -kata.MAX_GIMBAL_RATE,
+                kata.MAX_GIMBAL_RATE,
+            ))
+            theta_midpoint = theta + 0.5 * dt * k1
+            integral += dt * np.array([
+                math.cos(theta_midpoint), math.sin(theta_midpoint)
+            ])
+            k2 = float(np.clip(
+                theta_target - theta_midpoint,
+                -kata.MAX_GIMBAL_RATE,
+                kata.MAX_GIMBAL_RATE,
+            ))
+            theta += dt * k2
+
+        average = integral / duration
         magnitude = float(np.linalg.norm(average))
         mean_tilt = math.atan2(float(average[0]), float(average[1]))
         return average, mean_tilt
@@ -109,11 +117,21 @@ class GfoldPoweredDescentMPC:
     def _command_for_average_tilt(
         cls, current_tilt: float, desired_average_tilt: float, hold_time_s: float
     ) -> tuple[float, float]:
-        """Invert the actuator ramp so the resultant average thrust direction matches."""
-        rate_span = kata.MAX_GIMBAL_RATE * max(float(hold_time_s), 0.0)
-        lower = max(-kata.MAX_TILT, current_tilt - rate_span)
-        upper = min(kata.MAX_TILT, current_tilt + rate_span)
-        target = float(np.clip(desired_average_tilt, lower, upper))
+        """Invert the actual discretised actuator model for a desired mean axis."""
+        lower_command = -kata.MAX_TILT
+        upper_command = kata.MAX_TILT
+        _, lower_average = cls._average_actuator_axis(
+            current_tilt, lower_command, hold_time_s
+        )
+        _, upper_average = cls._average_actuator_axis(
+            current_tilt, upper_command, hold_time_s
+        )
+        target = float(np.clip(
+            desired_average_tilt, min(lower_average, upper_average),
+            max(lower_average, upper_average)
+        ))
+        lower = lower_command
+        upper = upper_command
         for _ in range(60):
             middle = 0.5 * (lower + upper)
             _, achieved = cls._average_actuator_axis(
@@ -266,15 +284,14 @@ class GfoldPoweredDescentMPC:
         cos_tilt = math.cos(kata.MAX_TILT)
         glideslope_tan = math.tan(math.radians(self.GLIDESLOPE_DEG))
         max_slew = kata.MAX_GIMBAL_RATE * dt
-        rate_span = kata.MAX_GIMBAL_RATE * hold_time
-        positive_target_span = min(kata.MAX_TILT - current_tilt, rate_span)
-        negative_target_span = min(kata.MAX_TILT + current_tilt, rate_span)
-        average_positive_limit = positive_target_span * (
-            1.0 - positive_target_span / (2.0 * rate_span)
+        _, minimum_average_tilt = self._average_actuator_axis(
+            current_tilt, -kata.MAX_TILT, hold_time
         )
-        average_negative_limit = negative_target_span * (
-            1.0 - negative_target_span / (2.0 * rate_span)
+        _, maximum_average_tilt = self._average_actuator_axis(
+            current_tilt, kata.MAX_TILT, hold_time
         )
+        average_positive_limit = max(0.0, maximum_average_tilt - current_tilt)
+        average_negative_limit = max(0.0, current_tilt - minimum_average_tilt)
         # The mean direction of adjacent equal-duration sample-and-hold
         # intervals can differ by at most rate * interval duration.
         first_to_second_slew = kata.MAX_GIMBAL_RATE * dt
