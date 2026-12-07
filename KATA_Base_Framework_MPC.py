@@ -75,6 +75,16 @@ LANDING_X_TOL = 2.0              # m
 LANDING_VX_TOL = 3.0             # m/s
 LANDING_VY_TOL = 5.0             # m/s
 
+# Landing guidance: use a thrust-aware braking envelope instead of a slow
+# low-altitude descent schedule that can demand prolonged propellant use.
+TERMINAL_CONTROL_ALTITUDE = 150.0
+TARGET_TOUCHDOWN_SPEED = 1.8
+MAX_REFERENCE_DESCENT_SPEED = 90.0
+BRAKING_SAFETY_FRACTION = 0.45
+TERMINAL_VERTICAL_GAIN = 3.5
+FUEL_BURN_COST_WEIGHT = 0.002
+FUEL_RESERVE_COST_WEIGHT = 250.0
+
 # State vector: [x, y, vx, vy, mass, body/thrust-axis angle]
 STATE_X = 0
 STATE_Y = 1
@@ -89,6 +99,10 @@ MAX_GIMBAL_RATE = math.radians(MAX_GIMBAL_RATE_DEG_S)
 
 @dataclass
 class SimulationResult:
+    initial_x: float
+    initial_y: float
+    initial_vx: float
+    initial_vy: float
     landing_x: float
     landing_vx: float
     landing_vy: float
@@ -224,21 +238,24 @@ def estimate_ballistic_time_to_go(y: float, vy: float) -> float:
     return float(max(0.5, t_go))
 
 
-def target_descent_velocity(altitude: float) -> float:
-    """Altitude-dependent vertical-speed schedule for the final approach."""
+def target_descent_velocity(altitude: float, mass: Optional[float] = None) -> float:
+    """Return a thrust-aware descent-speed envelope for a soft landing."""
     h = max(0.0, float(altitude))
-    # Keep a useful descent rate high above the pad, then progressively
-    # reduce it to a soft-touchdown target near the surface.
-    if h >= 2_000.0:
-        return -45.0
-    if h >= 500.0:
-        fraction = (h - 500.0) / 1_500.0
-        return -12.0 - 33.0 * fraction
-    if h >= 100.0:
-        fraction = (h - 100.0) / 400.0
-        return -6.0 - 6.0 * fraction
-    fraction = h / 100.0
-    return -1.8 - 4.2 * fraction
+    vehicle_mass = (
+        DRY_MASS + MAIN_FUEL_START + RESERVE_FUEL_START
+        if mass is None else max(float(mass), DRY_MASS)
+    )
+    available_thrust = max_available_thrust(vehicle_mass, SIMULATION_DT)
+    maximum_net_deceleration = max(
+        0.0, available_thrust / max(vehicle_mass, 1.0) - G
+    )
+    safe_net_deceleration = BRAKING_SAFETY_FRACTION * maximum_net_deceleration
+    braking_height = max(0.0, h - 5.0)
+    envelope_speed = math.sqrt(
+        TARGET_TOUCHDOWN_SPEED ** 2
+        + 2.0 * safe_net_deceleration * braking_height
+    )
+    return -min(MAX_REFERENCE_DESCENT_SPEED, envelope_speed)
 
 
 class PoweredDescentMPC:
@@ -317,16 +334,24 @@ class PoweredDescentMPC:
             ) ** 2
 
             # Maximum vertical braking acceleration with the current mass.
-            thrust_accel = min(F_MAX / max(predicted[STATE_M], 1.0), TARGET_MAX_G * G)
-            max_net_deceleration = max(0.5, thrust_accel - G)
-            speed_envelope = math.sqrt(2.0 * max_net_deceleration * max(0.0, height - 5.0))
+            available_thrust = max_available_thrust(predicted[STATE_M], PREDICTION_DT)
+            thrust_accel = min(
+                available_thrust / max(predicted[STATE_M], 1.0),
+                TARGET_MAX_G * G,
+            )
+            max_net_deceleration = max(0.0, thrust_accel - G)
+            safe_net_deceleration = BRAKING_SAFETY_FRACTION * max_net_deceleration
+            speed_envelope = math.sqrt(
+                TARGET_TOUCHDOWN_SPEED ** 2
+                + 2.0 * safe_net_deceleration * max(0.0, height - 5.0)
+            )
             overspeed = max(0.0, downward_speed - speed_envelope)
             vertical_braking_cost = 80.0 * (overspeed / 25.0) ** 2
 
             # Follow a staged descent-speed schedule rather than hovering
             # hundreds of metres above the surface on the final -0.8 m/s target.
             if height < 2_000.0:
-                target_vy = target_descent_velocity(height)
+                target_vy = target_descent_velocity(height, predicted[STATE_M])
                 vertical_braking_cost += 45.0 * (
                     (predicted[STATE_VY] - target_vy) / max(3.0, 0.20 * abs(target_vy) + 2.0)
                 ) ** 2
@@ -339,7 +364,9 @@ class PoweredDescentMPC:
                 ) ** 2
 
             total_cost += horizontal_position_cost + horizontal_velocity_cost + vertical_braking_cost
-            total_cost += 0.00015 * max(0.0, before_mass - float(predicted[STATE_M]))
+            total_cost += FUEL_BURN_COST_WEIGHT * max(
+                0.0, before_mass - float(predicted[STATE_M])
+            )
             total_cost += 0.03 * throttle * throttle
             total_cost += 0.12 * (tilt / MAX_TILT) ** 2
             total_cost += 0.15 * (throttle - previous_throttle) ** 2
@@ -358,11 +385,28 @@ class PoweredDescentMPC:
         t_impact = estimate_ballistic_time_to_go(height, float(predicted[STATE_VY]))
         projected_x = predicted[STATE_X] + predicted[STATE_VX] * t_impact
         total_cost += 80.0 * (projected_x / max(100.0, min(750.0, 0.05 * height + 100.0))) ** 2
-        thrust_accel = min(F_MAX / max(predicted[STATE_M], 1.0), TARGET_MAX_G * G)
-        max_net_deceleration = max(0.5, thrust_accel - G)
-        speed_envelope = math.sqrt(2.0 * max_net_deceleration * max(0.0, height - 5.0))
+        available_thrust = max_available_thrust(predicted[STATE_M], PREDICTION_DT)
+        thrust_accel = min(
+            available_thrust / max(predicted[STATE_M], 1.0),
+            TARGET_MAX_G * G,
+        )
+        max_net_deceleration = max(0.0, thrust_accel - G)
+        safe_net_deceleration = BRAKING_SAFETY_FRACTION * max_net_deceleration
+        speed_envelope = math.sqrt(
+            TARGET_TOUCHDOWN_SPEED ** 2
+            + 2.0 * safe_net_deceleration * max(0.0, height - 5.0)
+        )
         overspeed = max(0.0, max(0.0, -predicted[STATE_VY]) - speed_envelope)
         total_cost += 150.0 * (overspeed / 25.0) ** 2
+
+        # Preserve the nominal reserve during the MPC phase as a soft
+        # planning target. The terminal controller may still use this fuel.
+        predicted_fuel = max(0.0, float(predicted[STATE_M]) - DRY_MASS)
+        if height > TERMINAL_CONTROL_ALTITUDE:
+            reserve_shortfall = max(
+                0.0, RESERVE_FUEL_START - predicted_fuel
+            ) / max(RESERVE_FUEL_START, 1.0)
+            total_cost += FUEL_RESERVE_COST_WEIGHT * reserve_shortfall ** 2
 
         if not np.isfinite(total_cost):
             return MPC_INVALID_OBJECTIVE
@@ -483,8 +527,8 @@ def terminal_landing_controller(state: np.ndarray) -> tuple[float, float]:
     the staged descent-rate target while damping horizontal position/velocity.
     """
     x, y, vx, vy, mass, _theta = state
-    target_vy = target_descent_velocity(y)
-    desired_ay = 1.4 * (target_vy - vy)
+    target_vy = target_descent_velocity(y, mass)
+    desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
     desired_ax = -0.20 * x - 0.85 * vx
 
     required_vertical_thrust_accel = max(0.5, G + desired_ay)
@@ -560,7 +604,7 @@ def run_single_simulation(
         if not ignited:
             throttle_command = 0.0
             tilt_command = coast_guidance(observed)
-        elif observed[STATE_Y] <= 60.0:
+        elif observed[STATE_Y] <= TERMINAL_CONTROL_ALTITUDE:
             throttle_command, tilt_command = terminal_landing_controller(observed)
         elif elapsed + 1e-9 >= next_mpc_update:
             throttle_command, tilt_command = controller.solve(observed, wind_x)
@@ -612,6 +656,10 @@ def run_single_simulation(
 
     trajectory_array = np.asarray(history) if keep_trajectory else None
     return SimulationResult(
+        initial_x=float(x),
+        initial_y=float(y),
+        initial_vx=float(vx),
+        initial_vy=float(vy),
         landing_x=landing_x,
         landing_vx=landing_vx,
         landing_vy=landing_vy,
