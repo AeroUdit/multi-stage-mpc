@@ -124,6 +124,12 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_failed_replans": int(result.optimizer_failed_replans),
         "optimizer_strict_terminal_plans": int(result.optimizer_strict_terminal_plans),
         "optimizer_relaxed_terminal_plans": int(result.optimizer_relaxed_terminal_plans),
+        "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
+        "optimizer_replan_requests": int(result.optimizer_replan_requests),
+        "optimizer_usable_plans": int(result.optimizer_usable_plans),
+        "optimizer_failed_replans": int(result.optimizer_failed_replans),
+        "optimizer_strict_terminal_plans": int(result.optimizer_strict_terminal_plans),
+        "optimizer_relaxed_terminal_plans": int(result.optimizer_relaxed_terminal_plans),
         "error_type": "",
         "error_message": "",
     }
@@ -832,8 +838,11 @@ def run_experiment(args: argparse.Namespace) -> int:
         "Trials with optimiser non-convergence flags: "
         f"{summary['optimizer_diagnostics']['trials_with_one_or_more_flags']}"
     )
-    print(f"Total optimiser non-convergence flags: {summary['optimizer_diagnostics']['total_nonconvergence_flags']}")
-    print("Solver termination messages:")
+    print(f"Failed replans: {summary['optimizer_diagnostics']['failed_replans']}")
+    print(f"Strict terminal plans: {summary['optimizer_diagnostics']['strict_terminal_plans']}")
+    print(f"Relaxed terminal plans: {summary['optimizer_diagnostics']['relaxed_terminal_plans']}")
+    print(f"Conic subproblem accounting gap: {summary['optimizer_diagnostics']['solver_subproblem_accounting_gap']}")
+    print("Conic solver status counts:")
     for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
         print(f"  {count:>6}  {message}")
     print(
