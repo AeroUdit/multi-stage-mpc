@@ -162,6 +162,9 @@ jobs:
               "optimizer_successful_solves": 0, "optimizer_total_nfev": 0,
               "optimizer_total_nit": 0, "optimizer_finite_candidates": 0,
               "optimizer_fallback_count": 0, "optimizer_invalid_candidates": 0,
+              "conic_solver_calls": 4, "conic_solver_optimal_calls": 3,
+              "conic_solver_failure_calls": 1,
+              "conic_solver_status_counts": '{"optimal": 3, "max_iter": 1}',
               "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
               "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
               "landing_tilt_deg": 1.0,
@@ -178,7 +181,14 @@ jobs:
           assert mission["conditional_on_completed_denominator"] == 1
           assert mission["not_attempted_trials_excluded_from_both_rates"] == 1
           assert summary["execution"]["simulation_errors"] == 1
-          print("Operational/conditional success-rate denominator tests passed.")
+          solver = summary["optimizer_diagnostics"]
+          assert solver["total_conic_solver_calls"] == 4
+          assert solver["optimal_conic_solver_calls"] == 3
+          assert solver["failed_conic_solver_calls"] == 1
+          assert solver["conic_solver_optimal_rate_percent"] == 75.0
+          assert solver["conic_solver_status_counts"] == {"max_iter": 1, "optimal": 3}
+          assert solver["total_guidance_plan_attempts"] == 0
+          print("Operational/conditional and conic solver diagnostic tests passed.")
           PY
       - name: Smoke-test ensemble average plot
         run: |
