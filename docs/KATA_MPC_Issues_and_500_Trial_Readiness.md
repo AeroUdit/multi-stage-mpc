@@ -737,7 +737,11 @@ The simulation now:
 
 The wind sensor and filter values are simulation assumptions for sensitivity testing, not measured specifications of a real sensor. The current two-dimensional model still omits angular-rate dynamics, rigid-body attitude coupling, slosh, structural loads, engine-cluster behaviour, landing-leg contact, and a vehicle-calibrated aerodynamic database.
 
-### J.4 Current automated checks and decision
+### J.4 Touchdown attitude acceptance
+
+The simulation now records the final thrust-axis angle and includes a provisional 10-degree-from-vertical limit in the 2-D mission-success test. The Monte Carlo CSV and summary report touchdown attitude error separately. This closes the earlier omission of any attitude check at the point-mass level, but it does not add rigid-body angular-rate dynamics or demonstrate a mechanically safe landing posture. The 10-degree threshold is a stated study assumption and should be justified against the modeled lander geometry before publication.
+
+### J.5 Current automated checks and decision
 
 The feature branch adds CI tests for:
 - Python compilation of the SOCP guidance module.
@@ -750,7 +754,7 @@ Passing these checks only establishes that the tested code paths execute and ret
 
 **Readiness remains NO-GO for the 500-trial RSI reliability dataset** until the pull-request workflow passes, the same-seed 10-trial diagnostic and six selected failure-seed regression replay are completed on the exact commit, all failures are inspected, and the resulting nonlinear closed-loop trajectories satisfy the stated acceptance criteria. The prior v5 10/10 and 6/6 results belong to the old source revision and must not be presented as results for this G-FOLD-inspired controller.
 
-### J.5 Primary references
+### J.6 Primary references
 
 - Açıkmeşe, Casoliva, Carson and Blackmore, “G-FOLD: A Real-Time Implementable Fuel Optimal Large Divert Guidance Algorithm for Planetary Pinpoint Landing,” *Concepts and Approaches for Mars Exploration*, 2012. [Paper](https://www.researchgate.net/publication/258676350_G-FOLD_A_Real-Time_Implementable_Fuel_Optimal_Large_Divert_Guidance_Algorithm_for_Planetary_Pinpoint_Landing).
 - Açıkmeşe and Ploen, “Convex Programming Approach to Powered Descent Guidance for Mars Landing,” *Journal of Guidance, Control, and Dynamics*, 2007. [DOI](https://doi.org/10.2514/1.27553).
