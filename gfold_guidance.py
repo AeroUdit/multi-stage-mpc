@@ -370,15 +370,18 @@ class GfoldInspiredMPC:
         self.total_nfev += iterations
 
         if status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
+            self.invalid_candidate_count += 1
             return None
 
         values = (r.value, v.value, mass.value, thrust.value, gamma.value)
         if any(value is None for value in values):
+            self.invalid_candidate_count += 1
             return None
         rv, vv, mv, tv, gv = [
             np.asarray(value, dtype=float) for value in values
         ]
         if not all(np.all(np.isfinite(value)) for value in (rv, vv, mv, tv, gv)):
+            self.invalid_candidate_count += 1
             return None
 
         mass_min = float(np.min(mv))
@@ -404,6 +407,7 @@ class GfoldInspiredMPC:
             and np.all(rv[1, :] >= -1e-2)
         )
         if not physical_ok:
+            self.invalid_candidate_count += 1
             return None
 
         terminal = {
@@ -528,7 +532,6 @@ class GfoldInspiredMPC:
         self, state: np.ndarray, wind_estimate: float
     ) -> tuple[float, float]:
         self.fallback_count += 1
-        self.invalid_candidate_count += 1
         self.last_success = False
         self.previous_command = np.asarray(
             self.kata.backup_guidance_controller(
