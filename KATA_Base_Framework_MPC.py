@@ -77,9 +77,9 @@ LANDING_VY_TOL = 5.0             # m/s
 
 # Landing guidance: use a thrust-aware braking envelope instead of a slow
 # low-altitude descent schedule that can demand prolonged propellant use.
-TERMINAL_CONTROL_ALTITUDE = 250.0
+TERMINAL_CONTROL_ALTITUDE = 1_000.0
 TARGET_TOUCHDOWN_SPEED = 1.8
-MAX_REFERENCE_DESCENT_SPEED = 90.0
+MAX_REFERENCE_DESCENT_SPEED = 45.0
 BRAKING_SAFETY_FRACTION = 0.45
 TERMINAL_VERTICAL_GAIN = 3.5
 TERMINAL_HORIZONTAL_POSITION_COEFFICIENT = 0.20
