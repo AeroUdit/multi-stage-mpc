@@ -21,12 +21,15 @@ import argparse
 import csv
 import json
 import math
+import platform
+import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import scipy
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
@@ -140,10 +143,30 @@ def metric_summary(values: list[float]) -> dict[str, float | None]:
     }
 
 
+def source_revision() -> str | None:
+    """Return the checked-out Git commit when the runner is inside a repository."""
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
     """Record the parameter ranges and disturbances used by this experiment."""
     return {
         "controller": "KATA_Base_Framework_MPC.py",
+        "source_revision": source_revision(),
+        "runtime_environment": {
+            "python_version": platform.python_version(),
+            "numpy_version": np.__version__,
+            "scipy_version": scipy.__version__,
+            "matplotlib_version": matplotlib.__version__,
+        },
         "driver": "run_kata_monte_carlo.py",
         "base_random_seed": base_seed,
         "requested_trials": requested_runs,
