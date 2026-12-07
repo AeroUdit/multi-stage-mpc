@@ -1,14 +1,14 @@
 # KATA-MPC: Issue Register and 500-Trial Readiness Assessment
 
 **Project:** KATA-MPC — Model Predictive Guidance for Variable-Mass Rocket Recovery  
-**Assessment date:** 6 December 2026  
+**Assessment date:** 7 December 2026  
 **Controller:** `KATA_Base_Framework_MPC.py`  
 **Monte Carlo driver:** `run_kata_monte_carlo.py`  
 **Repository:** [AeroUdit/multi-stage-mpc](https://github.com/AeroUdit/multi-stage-mpc)
 
 ## 1. Executive assessment
 
-**Final readiness decision: GO for the 500-trial Monte Carlo batch using the patched controller and the same documented narrow test envelope.** The patched 10-trial diagnostic achieved 98.51% solver success, zero fallback calls, zero simulation errors, and 10/10 mission successes. Remaining abnormal line-search exits (15/1,210 calls) must still be reported in the 500-trial results.
+**Current readiness decision: NO-GO for the 500-trial Monte Carlo batch using the previous guidance law.** The first 43 completed trials of the proposed 500-run batch produced 6 touchdown-speed failures (37/43 mission successes). The earlier 10-trial diagnostic and its GO decision did not expose this failure mode. Appendix D records the partial baseline and the candidate guidance correction; Appendix E will record its controlled validation result. The previous GO decision is superseded.
 
 The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
 
@@ -344,3 +344,85 @@ The 500-run study may proceed under the current model provided the research desc
 - the documented narrow initial-condition distributions and disturbances.
 
 Keep the 15 abnormal line-search exits in the results and report the solver success/fallback metrics alongside mission reliability. Record all failures and software errors; do not remove unsuccessful trials from the analysis. The 500-trial estimate will apply only to this simulated model and this narrow input distribution. It is not a flight-validation result and does not demonstrate robustness to a broad rocket entry envelope.
+
+
+## Appendix D. Partial 43-trial baseline and corrective guidance revision
+
+**Assessment date:** 7 December 2026  
+**Experiment:** 500-trial Monte Carlo batch, interrupted after 43 completed trials  
+**Base seed:** 20261206  
+**Source data:** user-supplied `kata_mpc_monte_carlo_500.csv`  
+**Status:** preliminary baseline; not a completed 500-trial experiment
+
+### D.1 Observed mission outcomes
+
+All 43 rows were completed simulations; there were no software exceptions in this partial sample. Thirty-seven trials met all three touchdown acceptance criteria and six landed outside the criteria.
+
+| Metric | Partial baseline |
+|---|---:|
+| Completed trials | 43 |
+| Successful simulated landings | 37 / 43 |
+| Mission success proportion | 86.05% |
+| 95% Wilson interval | 72.74%–93.44% |
+| Simulation errors | 0 |
+| Failed touchdown trials | 6 |
+
+All six unsuccessful trials touched the ground and met the horizontal landing-offset and horizontal touchdown-velocity limits. Each failed only because absolute vertical touchdown speed exceeded 5 m/s.
+
+| Trial index | Derived trial seed | Absolute vertical touchdown speed | Propellant remaining |
+|---:|---:|---:|---:|
+| 12 | 15598602539009187897 | 24.703 m/s | 0.0057 kg |
+| 15 | 5931796122341498440 | 5.058 m/s | 5.341 kg |
+| 31 | 968259394269293504 | 42.644 m/s | approximately 0 kg |
+| 37 | 17068138025726530861 | 13.717 m/s | 0.217 kg |
+| 38 | 9736976214101115268 | 47.604 m/s | approximately 0 kg |
+| 40 | 1350893351503306624 | 12.454 m/s | 0.339 kg |
+
+The six failed trials retained a mean of 0.984 kg of propellant; the 37 successful trials retained a mean of 1,332.75 kg. Mean absolute vertical touchdown speed was 24.363 m/s for the failed trials and 1.913 m/s for successful trials. The failures therefore show a strong association between propellant exhaustion and excessive terminal descent speed. This association alone does not prove the exact point in the trajectory at which each landing became unrecoverable.
+
+### D.2 Optimiser diagnostics are not the mission failure
+
+The 43 trials generated 5,310 MPC solver calls:
+- 5,188 solver-reported successful calls (97.70%);
+- 122 unsuccessful termination flags (2.30%);
+- 5,145 relative-objective-reduction terminations;
+- 109 abnormal line-search terminations;
+- 43 projected-gradient convergence terminations;
+- 13 iteration-limit terminations;
+- 5,310 finite, valid candidate vectors;
+- zero invalid candidates and zero fallback commands.
+
+The six mission failures were not software exceptions or invalid-optimizer-output events. The result reinforces the need to report solver termination and closed-loop mission performance as separate measures. It does not establish that abnormal line-search exits had no indirect influence on control quality.
+
+### D.3 Likely guidance weakness and evidence boundary
+
+The previous vertical reference asked the vehicle to track approximately -12 m/s at 500 m and -6 m/s at 100 m. A prolonged low-speed descent can require sustained thrust to oppose gravity and can consume a large fraction of the propellant budget. The six failures all reached touchdown with essentially no propellant remaining.
+
+The CSV contains initial-condition distributions and terminal metrics, but not full per-step altitude, velocity, mass, throttle, or thrust histories. Therefore, the slow-descent reference and fuel depletion are a physically plausible contributing mechanism, not a demonstrated sole root cause. The revised controller must be assessed by replaying the exact six failed trial indices with their original derived seeds.
+
+### D.4 Candidate guidance correction committed for testing
+
+The controller now uses a mass- and thrust-aware descent-speed envelope. In simplified notation:
+
+`v_{y,ref}(h,m) = -\min\left(v_{max},\sqrt{v_{touch}^2+2\alpha a_{net}(m)\max(h-h_0,0)}\right)`
+
+where `a_net(m)` is based on currently available thrust per unit mass minus gravity, `alpha = 0.45` is a conservative braking fraction, `v_touch = 1.8 m/s`, and `v_max = 90 m/s`. The envelope allows efficient descent while altitude is available and progressively reduces the permitted descent speed as the vehicle approaches the pad.
+
+Additional candidate changes:
+- Increase the handover altitude from the MPC to terminal feedback from 60 m to 150 m.
+- Increase terminal vertical tracking gain from 1.4 to 3.5 so the feedback law follows the decreasing speed reference with less lag.
+- Increase the MPC fuel-use objective weight from 0.00015 to 0.002.
+- Add a normalized soft penalty when the predicted propellant falls below the nominal 2,000 kg reserve while above the terminal-control handover altitude. This is not a hard engine cutoff; the terminal controller can still use reserve propellant.
+- Add initial-condition fields to the per-trial CSV.
+- Add `--trial-indices` to reproduce selected Monte Carlo trials using the original derived seeds.
+- Add `--save-trajectories` to store each trial's time history as a compressed NPZ file, including position, velocity, mass, and body-axis angle.
+
+These changes are an engineering hypothesis and a new controller revision, not a validated fix. The six-seed replay and same-seed 10-trial diagnostic must be reviewed before starting a replacement large batch.
+
+### D.5 Current experiment decision
+
+**NO-GO for the previous controller revision.** Preserve the interrupted 43-trial CSV as baseline evidence. Do not append results from the revised controller to that file or combine the two controller revisions into one success-rate estimate. A new run must use separate filenames and identify the new source commit, guidance configuration, seed, and trial count.
+
+The 43-trial sample is preliminary and must not be represented as the result of a completed 500-trial study. The 37/43 outcome is a valid interim result for the previous controller under the tested narrow distribution; it is not flight validation.
+
+
