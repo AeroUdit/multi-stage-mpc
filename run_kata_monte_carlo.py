@@ -54,6 +54,8 @@ CSV_FIELDS = [
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
+    "conic_solver_calls", "conic_solver_optimal_calls",
+    "conic_solver_failure_calls", "conic_solver_status_counts",
     "error_type", "error_message",
 ]
 
@@ -113,6 +115,10 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
         "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
+        "conic_solver_calls": int(result.conic_solver_calls),
+        "conic_solver_optimal_calls": int(result.conic_solver_optimal_calls),
+        "conic_solver_failure_calls": int(result.conic_solver_failure_calls),
+        "conic_solver_status_counts": json.dumps(result.conic_solver_status_counts, sort_keys=True),
         "error_type": "",
         "error_message": "",
     }
@@ -261,10 +267,13 @@ def build_summary(
     operational_ci = wilson_interval(successes, attempted)
     solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
-    total_solver_calls = sum(int(row["optimizer_solve_count"]) for row in completed)
-    total_successful_solver_calls = sum(
+    total_plan_attempts = sum(int(row["optimizer_solve_count"]) for row in completed)
+    total_successful_plans = sum(
         int(row["optimizer_successful_solves"]) for row in completed
     )
+    total_conic_calls = sum(int(row["conic_solver_calls"]) for row in completed)
+    total_conic_optimal = sum(int(row["conic_solver_optimal_calls"]) for row in completed)
+    total_conic_failures = sum(int(row["conic_solver_failure_calls"]) for row in completed)
     total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
@@ -273,6 +282,7 @@ def build_summary(
         int(row["optimizer_invalid_candidates"]) for row in completed
     )
     solver_status_counts: dict[str, int] = {}
+    conic_status_counts: dict[str, int] = {}
     for row in completed:
         try:
             run_counts = json.loads(row.get("optimizer_status_counts") or "{}")
@@ -281,6 +291,14 @@ def build_summary(
         for message, count in run_counts.items():
             solver_status_counts[str(message)] = (
                 solver_status_counts.get(str(message), 0) + int(count)
+            )
+        try:
+            conic_counts = json.loads(row.get("conic_solver_status_counts") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            conic_counts = {}
+        for status, count in conic_counts.items():
+            conic_status_counts[str(status)] = (
+                conic_status_counts.get(str(status), 0) + int(count)
             )
 
     def values(field: str) -> list[float]:
@@ -329,13 +347,20 @@ def build_summary(
             "flight_time_s": metric_summary(values("flight_time_s")),
         },
         "optimizer_diagnostics": {
-            "total_solver_calls": int(total_solver_calls),
-            "successful_solver_calls": int(total_successful_solver_calls),
-            "solver_calls_with_success_false": int(sum(solver_flags)),
-            "solver_success_rate_percent": (
-                100.0 * total_successful_solver_calls / total_solver_calls
-                if total_solver_calls else None
+            "total_guidance_plan_attempts": int(total_plan_attempts),
+            "successful_guidance_plans": int(total_successful_plans),
+            "guidance_plan_success_rate_percent": (
+                100.0 * total_successful_plans / total_plan_attempts
+                if total_plan_attempts else None
             ),
+            "total_conic_solver_calls": int(total_conic_calls),
+            "optimal_conic_solver_calls": int(total_conic_optimal),
+            "failed_conic_solver_calls": int(total_conic_failures),
+            "conic_solver_optimal_rate_percent": (
+                100.0 * total_conic_optimal / total_conic_calls
+                if total_conic_calls else None
+            ),
+            "conic_solver_status_counts": dict(sorted(conic_status_counts.items())),
             "total_nonconvergence_flags": int(sum(solver_flags)),
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
@@ -356,10 +381,11 @@ def build_summary(
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "solver_backend": "CLARABEL via CVXPY",
             "note": (
-                "For the active guidance path, a successful solve means a feasible SOCP plan passed "
-                "the terminal and direction-slew checks. A fallback count means no acceptable plan "
-                "was found and state-based emergency guidance was selected. CLARABEL iterations are "
-                "reported; function-evaluation counts are not provided by this conic-solver interface."
+                "Guidance-plan attempts and individual CLARABEL conic solves are reported separately. "
+                "A guidance plan is successful only if the SOCP solution passes terminal, physical-thrust, "
+                "log-mass, path and direction-slew checks and the aerodynamic-reference residual is "
+                "within tolerance. Failed conic statuses are counted individually; a fallback count "
+                "means no acceptable plan was found and state-based emergency guidance was selected."
             ),
         },
         "simulation_errors": [
