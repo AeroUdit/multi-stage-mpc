@@ -10,8 +10,8 @@ The simulation runs a phased guidance architecture:
 
 1. **Coast / aerodynamic alignment.** Before powered descent, a simple attitude command attempts to reduce the predicted downrange miss.
 2. **Fuel-optimal powered-descent planning.** The controller solves a full trajectory from the current observed state to a candidate touchdown time. It searches candidate times, maximizes predicted terminal mass (equivalently minimizes propellant under the modeled mass-flow law), applies only the first optimized thrust command, then replans from the next noisy navigation and wind estimate.
-3. **Actuator-aware terminal feedback.** Below 1,000 m, a feedback controller takes over. It limits lateral demand, respects the 35-degree tilt cone, and accounts for the 20-degree-per-second thrust-axis rate limit while prioritizing vertical braking.
-4. **Backup guidance.** If the conic solver throws an exception, returns an unusable plan, or violates the physical checks, a bounded state-feedback backup is recalculated every simulation step. It does not leave an invalid zero-thrust command latched.
+3. **Continuous powered-descent replanning.** The SOCP planner remains active down to ground contact, so the plant continues to follow the same trajectory family whose terminal conditions it is optimizing. The first optimized control interval is aligned with the next replan time.
+4. **Backup guidance.** If the conic solver throws an exception, returns an unusable plan, or violates the physical checks, an actuator-aware state-feedback backup is recalculated every simulation step. It does not leave an invalid zero-thrust command latched.
 
 ## G-FOLD connection and mathematical formulation
 
@@ -68,7 +68,7 @@ The plant limits thrust-axis slew to 20 degrees per second and tilt to 35 degree
 | Maximum tilt | 35 degrees |
 | Maximum thrust-axis rate | 20 degrees/s |
 | Simulation integration step | 0.2 s |
-| Terminal feedback handover | 1,000 m |
+| Terminal handover | None; the SOCP replans through touchdown |
 | Touchdown thrust-axis attitude error | ≤ 10 degrees from vertical (provisional 2-D criterion) |
 
 The Monte Carlo success test requires absolute touchdown offset below 2 m, absolute horizontal speed below 3 m/s, absolute vertical speed below 5 m/s, and touchdown thrust-axis error no greater than 10 degrees. The attitude limit is a study assumption, not a vehicle certification limit.
