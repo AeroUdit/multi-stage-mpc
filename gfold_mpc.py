@@ -95,11 +95,12 @@ class GfoldPoweredDescentMPC:
             # time-aligned warm start even when the MPC update period differs
             # from the old grid interval.
             old_tf = max(previous_solution.flight_time_s, 1e-6)
-            old_times = np.linspace(0.0, old_tf, n + 1)
+            old_states = previous_solution.predicted_states
+            old_state_count = old_states.shape[0]
+            old_times = np.linspace(0.0, old_tf, old_state_count)
             query_times = np.minimum(
                 old_tf, max(0.0, shift_time_s) + new_times
             )
-            old_states = previous_solution.predicted_states
             for out, column in (
                 (r[0], 0), (r[1], 1), (v[0], 2), (v[1], 3),
                 (mass_theta[:, 0], 4), (mass_theta[:, 1], 5),
@@ -348,7 +349,12 @@ class GfoldPoweredDescentMPC:
             terminal_velocity_error = float(np.linalg.norm(vv[:, -1]))
             angles = self._angle_profile(uv, current_tilt)
             active = np.linalg.norm(uv, axis=0) > 0.1
-            slew_excess = 0.0
+            first_slew_excess = max(
+                0.0,
+                float(angles[0] - current_tilt - average_positive_limit),
+                float(current_tilt - angles[0] - average_negative_limit),
+            )
+            slew_excess = first_slew_excess
             for k in range(1, n):
                 if active[k] and active[k - 1]:
                     slew_excess = max(
@@ -359,10 +365,22 @@ class GfoldPoweredDescentMPC:
                 max_cone_violation > self.CONSTRAINT_TOL
                 or terminal_position_error > self.TERMINAL_POSITION_TOL_M
                 or terminal_velocity_error > self.TERMINAL_VELOCITY_TOL_M_S
-                or slew_excess > math.radians(self.SLEW_TOL_DEG)
                 or np.min(zv) < minimum_log_mass - self.CONSTRAINT_TOL
             ):
                 return None, "independent_residual_check_failed", total_iterations
+
+            if slew_excess > math.radians(self.SLEW_TOL_DEG):
+                # Re-linearise the angle-change constraints around this
+                # candidate before rejecting it as physically unreachable.
+                if scvx_index + 1 < self.SCVX_ITERATIONS:
+                    u_reference = uv.copy()
+                    r_ref, v_ref = rv.copy(), vv.copy()
+                    mass_theta_ref = np.column_stack([
+                        np.exp(zv),
+                        np.r_[math.pi / 2.0 - current_tilt, angles],
+                    ])
+                    continue
+                return None, "exact_slew_check_failed", total_iterations
 
             # Update the reference for the next aerodynamic and slew
             # linearisation pass.
