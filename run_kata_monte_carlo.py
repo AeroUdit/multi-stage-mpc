@@ -214,8 +214,11 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
         "optimizer_configuration": {
             "method": "G-FOLD-inspired sequential convex programming (SOCP)",
             "convex_model": "CVXPY with CLARABEL when available; SCS fallback",
-            "horizon_intervals": 40,
+            "minimum_horizon_intervals": 16,
+            "horizon_mesh": "adaptive; number of intervals increases to keep each first control interval no longer than the selected replanning interval",
             "successive_convexification_iterations": 2,
+            "replanning_interval_schedule_s": {"above_5000m": 3.0, "1000m_to_5000m": 1.5},
+            "maximum_path_speed_m_s": 250.0,
             "initial_time_of_flight_search_multipliers": [1.35, 1.65, 1.95],
             "thrust_margin_fraction": 0.98,
             "glideslope_half_angle_deg": 10.0,
