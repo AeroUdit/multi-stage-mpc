@@ -47,19 +47,6 @@ def _control_tilt(u: np.ndarray, fallback: float) -> float:
     return math.atan2(float(u[0]), float(u[1]))
 
 
-def conservative_thrust_acceleration_limit(mass: float) -> float:
-    """Conservative upper bound on T/m over the dry-to-wet mass interval.
-
-    Since exp(-z) is convex, its tangent at the current measured log mass is
-    a global lower bound. The corresponding affine thrust cap therefore
-    never exceeds F_MAX/m for any lower mass. The separate 4.5-g cap is exact.
-    """
-    m = max(float(mass), kata.DRY_MASS)
-    z0 = math.log(m)
-    # At the current mass the tangent equals the physical F_MAX/m cap.
-    return min(kata.TARGET_MAX_G * kata.G, kata.F_MAX / m)
-
-
 class GfoldInspiredMPC:
     """Fuel-optimal receding-horizon SOCP with sequential aero linearisation."""
 
@@ -222,13 +209,28 @@ class GfoldInspiredMPC:
                 -u[0, k] <= max_tilt * u[1, k],
             ]
 
-            if k == 0:
+            active_reference_indices = [
+                j for j in range(k)
+                if float(np.linalg.norm(reference_controls[:, j])) > 1e-5
+            ]
+            if not active_reference_indices:
                 centre = np.array([math.cos(current_theta), math.sin(current_theta)])
-                delta = 0.5 * rate * h
+                midpoint_separation = float(np.sum(dt[:k])) + 0.5 * h
             else:
-                centre = ref_dirs[k - 1]
-                delta = 0.5 * rate * (float(dt[k - 1]) + h)
-            delta = float(np.clip(delta, math.radians(0.25), math.radians(85.0)))
+                last_active = active_reference_indices[-1]
+                centre = ref_dirs[last_active]
+                midpoint_separation = (
+                    0.5 * float(dt[last_active])
+                    + float(np.sum(dt[last_active + 1:k]))
+                    + 0.5 * h
+                )
+            # Direction-cone separation is measured between control-interval
+            # midpoints; coast intervals correctly contribute rotation time.
+            delta = float(np.clip(
+                rate * midpoint_separation,
+                math.radians(0.25),
+                math.radians(85.0),
+            ))
             perpendicular = np.array([-centre[1], centre[0]])
             along = centre[0] * u[0, k] + centre[1] * u[1, k]
             across = perpendicular[0] * u[0, k] + perpendicular[1] * u[1, k]
@@ -264,23 +266,29 @@ class GfoldInspiredMPC:
     ) -> bool:
         current_tilt = math.pi / 2.0 - current_theta
         previous_tilt = current_tilt
-        previous_norm = 0.0
+        previous_active_duration: float | None = None
+        coast_duration = 0.0
         for k in range(controls.shape[1]):
             u = controls[:, k]
             if float(np.linalg.norm(u)) < 1e-4:
-                # A coast segment may rotate toward the next powered segment.
+                # The attitude actuator may pre-position while thrust is zero.
+                coast_duration += float(dt[k])
                 continue
             tilt = _control_tilt(u, previous_tilt)
-            if previous_norm < 1e-4:
-                allowed = 0.5 * kata.MAX_GIMBAL_RATE * float(dt[k])
+            if previous_active_duration is None:
+                midpoint_separation = coast_duration + 0.5 * float(dt[k])
             else:
-                allowed = 0.5 * kata.MAX_GIMBAL_RATE * (
-                    float(dt[k - 1]) + float(dt[k])
+                midpoint_separation = (
+                    0.5 * previous_active_duration
+                    + coast_duration
+                    + 0.5 * float(dt[k])
                 )
+            allowed = kata.MAX_GIMBAL_RATE * midpoint_separation
             if abs(_angle_difference(tilt, previous_tilt)) > allowed + SCVX_SLEW_TOL_RAD:
                 return False
             previous_tilt = tilt
-            previous_norm = float(np.linalg.norm(u))
+            previous_active_duration = float(dt[k])
+            coast_duration = 0.0
         return True
 
     def _solve_fixed_time(
@@ -340,9 +348,31 @@ class GfoldInspiredMPC:
             ):
                 return None
 
+            control_norms = np.linalg.norm(controls, axis=0)
             if np.min(z_values) < math.log(kata.DRY_MASS) - 1e-6:
                 return None
-            if np.max(np.linalg.norm(controls, axis=0) - gamma) > 1e-4:
+            if np.max(control_norms - gamma) > 1e-4:
+                return None
+            # A positive epigraph slack would overstate propellant consumption;
+            # the fuel-optimal objective should make gamma = ||u|| numerically.
+            if np.max(gamma - control_norms) > 1e-3:
+                return None
+            if np.max(control_norms - kata.TARGET_MAX_G * kata.G) > 1e-3:
+                return None
+            node_masses = np.exp(z_values[:-1])
+            physical_thrust_limits = np.minimum(
+                kata.TARGET_MAX_G * kata.G,
+                kata.F_MAX / node_masses,
+            )
+            if np.max(control_norms - physical_thrust_limits) > 1e-3:
+                return None
+            expected_z = math.log(max(float(state0[kata.STATE_M]), kata.DRY_MASS)) - (
+                np.concatenate(([0.0], np.cumsum(dt * control_norms)))
+                / (kata.ISP_SEA * kata.G0)
+            )
+            if np.max(np.abs(z_values - expected_z)) > 2e-5:
+                return None
+            if np.min(r_values[1, :]) < -1e-4:
                 return None
             if np.min(controls[1, :]) < -1e-5:
                 return None
@@ -387,7 +417,8 @@ class GfoldInspiredMPC:
         control_period_s: float,
     ) -> tuple[float, float]:
         first = controls[:, 0]
-        if float(np.linalg.norm(first)) < 1e-4 and controls.shape[1] > 1:
+        coast_before_burn = float(np.linalg.norm(first)) < 1e-4
+        if coast_before_burn and controls.shape[1] > 1:
             first_nonzero = next(
                 (controls[:, k] for k in range(1, controls.shape[1])
                  if float(np.linalg.norm(controls[:, k])) >= 1e-4),
@@ -403,7 +434,13 @@ class GfoldInspiredMPC:
 
         theta_now = float(state[kata.STATE_THETA])
         theta_average = math.pi / 2.0 - desired_average_tilt
-        theta_target = 2.0 * theta_average - theta_now
+        # During a zero-thrust first interval, use that interval to pre-position
+        # for the next powered segment. Otherwise invert the mid-interval angle
+        # to obtain the end-of-period actuator setpoint.
+        theta_target = (
+            theta_average if coast_before_burn
+            else 2.0 * theta_average - theta_now
+        )
         maximum_angle_change = kata.MAX_GIMBAL_RATE * max(
             kata.SIMULATION_DT, float(control_period_s)
         )
