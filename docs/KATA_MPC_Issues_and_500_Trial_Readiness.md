@@ -719,8 +719,9 @@ The current conic problem contains:
 - Dry-mass and non-increasing-mass checks.
 - A 10-degree glide-slope corridor on approach nodes; the terminal node is governed by explicit terminal constraints so that minimum-landing-error relaxation can actually move the touchdown point.
 - A 250 m/s path-speed ceiling.
-- Linearized thrust-direction slew constraints derived from the 20-degree/s rate limit.
-- Strict terminal position / velocity constraints, followed by a separate minimum-terminal-error relaxation if no strict candidate is feasible.
+- Monotonic descent (non-increasing altitude and non-positive predicted vertical velocity).
+- A separate endpoint actuator-command angle, ±35-degree command bounds, and ±20-degree/s slew bounds. The thrust vector in each interval is constrained to the midpoint of the start/end actuator command angles, consistent with the midpoint integration used by the plant.
+- Strict terminal position / velocity constraints, followed by a separate minimum-terminal-error relaxation if no strict candidate is feasible. The relaxed objective minimizes normalized terminal position and velocity errors before fuel consumption.
 
 The controller chooses among strict candidates by maximum predicted final mass. A relaxed terminal candidate is marked separately from a strict landing-feasible candidate; it must not be interpreted as a guaranteed successful landing.
 
