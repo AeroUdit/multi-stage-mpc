@@ -581,6 +581,131 @@ def build_summary(
     }
 
 
+def checkpoint_signature(
+    metadata: dict[str, Any],
+    trial_numbers: list[int],
+    save_trajectories: bool,
+    trajectory_dir: Path | None,
+    csv_path: Path,
+    summary_path: Path,
+    average_figure_path: Path,
+    save_histograms: bool,
+    histogram_path: Path,
+) -> dict[str, Any]:
+    """Fields that must match exactly before a Monte Carlo checkpoint can resume."""
+    return {
+        "experiment": metadata,
+        "trial_indices": list(trial_numbers),
+        "save_trajectories": bool(save_trajectories),
+        "trajectory_dir": str(trajectory_dir) if trajectory_dir is not None else None,
+        "output_paths": {
+            "csv": str(csv_path),
+            "summary": str(summary_path),
+            "average_figure": str(average_figure_path),
+            "histograms_enabled": bool(save_histograms),
+            "histogram_figure": str(histogram_path),
+        },
+    }
+
+
+def write_checkpoint(
+    checkpoint_path: Path,
+    signature: dict[str, Any],
+    elapsed_wall_time_s: float,
+    completed_trial_indices: set[int] | list[int] | tuple[int, ...] = (),
+) -> None:
+    """Atomically persist experiment identity, completed rows and elapsed time."""
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "signature": signature,
+        "elapsed_wall_time_s": max(0.0, float(elapsed_wall_time_s)),
+        "completed_trial_indices": sorted(int(index) for index in completed_trial_indices),
+    }
+    temporary_path = checkpoint_path.with_name(checkpoint_path.name + ".tmp")
+    temporary_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary_path.replace(checkpoint_path)
+
+
+def load_resume_checkpoint(
+    csv_path: Path,
+    checkpoint_path: Path,
+    signature: dict[str, Any],
+    trial_numbers: list[int],
+    base_seed: int,
+) -> tuple[list[dict[str, Any]], set[int], float]:
+    """Load and strictly validate an interrupted run before appending more trials."""
+    payload: dict[str, Any] | None = None
+    if checkpoint_path.exists():
+        try:
+            payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Cannot read Monte Carlo checkpoint {checkpoint_path}: {exc}"
+            ) from exc
+        if not isinstance(payload, dict) or payload.get("signature") != signature:
+            raise ValueError(
+                "Checkpoint settings do not match this run. Refusing to mix source "
+                "revisions, repository contents, random seeds, solver settings, or trial-index sets."
+            )
+    elif csv_path.exists():
+        raise ValueError(
+            f"Existing CSV {csv_path} has no matching checkpoint. "
+            "Do not resume an unverified results file."
+        )
+
+    elapsed = float(payload.get("elapsed_wall_time_s", 0.0)) if payload else 0.0
+    checkpoint_trials = set(
+        int(index) for index in (payload.get("completed_trial_indices", []) if payload else [])
+    )
+    if not csv_path.exists():
+        if checkpoint_trials:
+            raise ValueError(
+                "Checkpoint says completed trials exist, but the CSV is missing. "
+                "Refusing to restart and lose recorded results."
+            )
+        return [], set(), elapsed
+
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    expected_trials = set(trial_numbers)
+    with csv_path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != CSV_FIELDS:
+            raise ValueError("Existing Monte Carlo CSV has an unexpected column schema.")
+        for row in reader:
+            try:
+                trial = int(row["trial"])
+                seed = int(row["trial_seed"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Existing Monte Carlo CSV contains an invalid trial identifier."
+                ) from exc
+            if trial not in expected_trials:
+                raise ValueError(f"Checkpoint CSV contains unexpected trial index {trial}.")
+            if trial in seen:
+                raise ValueError(f"Checkpoint CSV contains duplicate trial index {trial}.")
+            if seed != trial_seed_for(base_seed, trial - 1):
+                raise ValueError(
+                    f"Trial {trial} has a seed inconsistent with base seed {base_seed}."
+                )
+            if row.get("status") not in {"completed", "simulation_error"}:
+                raise ValueError(f"Trial {trial} has an unknown status {row.get('status')!r}.")
+            seen.add(trial)
+            rows.append(row)
+
+    # Recover a CSV row flushed just before a process stopped ahead of the
+    # atomic sidecar update. Never discard a row claimed by the checkpoint.
+    if not checkpoint_trials.issubset(seen):
+        missing = sorted(checkpoint_trials - seen)
+        raise ValueError(f"Checkpoint CSV is missing previously completed trials: {missing}")
+    order = {trial: index for index, trial in enumerate(trial_numbers)}
+    rows.sort(key=lambda row: order[int(row["trial"])])
+    return rows, seen, elapsed
+
+
 def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
     """Save distributions for completed trials; plotting is optional."""
     try:
