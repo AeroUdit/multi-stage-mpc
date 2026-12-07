@@ -84,6 +84,21 @@ class ConvexGuidanceTests(unittest.TestCase):
         self.assertEqual(variables["u"].shape, (2, len(dt)))
         self.assertEqual(variables["gamma"].shape, (len(dt),))
 
+    def test_active_acceleration_tracks_mass_change(self) -> None:
+        controller = GfoldInspiredMPC()
+        controller.last_success = True
+        controller.active_acceleration = 15.0
+        controller.active_tilt_command = math.radians(2.0)
+        state = np.array(
+            [0.0, 100.0, 0.0, -10.0, 40_000.0, math.pi / 2.0],
+            dtype=float,
+        )
+        throttle_at_initial_mass, tilt = controller.track_command(state, 0.0)
+        state[kata.STATE_M] = 35_000.0
+        throttle_after_burn, _ = controller.track_command(state, 0.0)
+        self.assertGreater(throttle_at_initial_mass, throttle_after_burn)
+        self.assertAlmostEqual(tilt, math.radians(2.0), places=10)
+
     def test_fixed_time_socp_solves_a_local_feasible_case(self) -> None:
         controller = GfoldInspiredMPC()
         state = np.array(
