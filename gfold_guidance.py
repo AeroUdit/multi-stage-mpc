@@ -27,7 +27,8 @@ class GfoldInspiredMPC:
         if horizon_steps < 12:
             raise ValueError("horizon_steps must be at least 12")
         self.kata = vehicle_module
-        self.n = int(horizon_steps)
+        self.minimum_horizon_steps = int(horizon_steps)
+        self.n = self.minimum_horizon_steps
         self.max_scp_iterations = max(1, int(max_scp_iterations))
 
         self.solve_count = 0
@@ -46,6 +47,8 @@ class GfoldInspiredMPC:
         self.previous_elapsed: float | None = None
         self.time_scale = 1.65
         self.last_solver = "CLARABEL"
+        self.first_control_duration_s = 1.5
+        self.requested_update_interval_s = 1.5
 
         # A small thrust margin is reserved for unmodelled effects and
         # low-level control error. The physical plant still retains F_MAX.
@@ -59,15 +62,22 @@ class GfoldInspiredMPC:
         t_go = k.estimate_ballistic_time_to_go(
             float(state[k.STATE_Y]), float(state[k.STATE_VY])
         )
-        remaining_budget = max(8.0, k.MAX_FLIGHT_TIME - elapsed)
+        remaining_budget = max(2.0, k.MAX_FLIGHT_TIME - elapsed)
         if self.previous_plan is None:
-            candidates = [1.35 * t_go, 1.65 * t_go, 1.95 * t_go]
+            multipliers = [1.35, 1.65, 1.95]
         else:
-            candidates = [self.time_scale * t_go]
-        return [
-            float(np.clip(value, 8.0, remaining_budget))
-            for value in candidates
+            # Reconsider flight time at every replan, rather than locking onto
+            # one ballistic-time multiplier after the first optimization.
+            multipliers = [
+                max(1.05, 0.90 * self.time_scale),
+                self.time_scale,
+                min(2.50, 1.10 * self.time_scale),
+            ]
+        raw = [
+            float(np.clip(multiplier * t_go, 2.0, remaining_budget))
+            for multiplier in multipliers
         ]
+        return sorted(set(round(value, 6) for value in raw))
 
     @staticmethod
     def _poly_reference(
@@ -447,6 +457,7 @@ class GfoldInspiredMPC:
         observed_state: np.ndarray,
         wind_estimate: float,
         elapsed: float = 0.0,
+        update_interval: float = 1.5,
     ) -> tuple[float, float]:
         """Solve a fuel-optimal powered-descent plan and return its first input."""
         k = self.kata
@@ -454,10 +465,19 @@ class GfoldInspiredMPC:
         self.last_success = False
         self.last_terminal_feasible = False
 
+        self.requested_update_interval_s = max(0.2, float(update_interval))
+        self.first_control_duration_s = self.requested_update_interval_s
         time_candidates = self._time_candidates(state, elapsed)
         candidates: list[tuple[float, dict[str, Any]]] = []
 
         for tf in time_candidates:
+            # Match the first optimized control interval to the actual
+            # receding-horizon update schedule. The plant will replan at the
+            # end of this first interval, not after a stale fixed 2-s block.
+            self.n = max(
+                self.minimum_horizon_steps,
+                int(math.ceil(tf / self.requested_update_interval_s)),
+            )
             reference = self._shifted_reference(
                 state, tf, elapsed, wind_estimate
             )
@@ -473,23 +493,32 @@ class GfoldInspiredMPC:
             tf, selected = max(
                 candidates, key=lambda item: item[1]["final_mass_kg"]
             )
+            self.n = int(selected["thrust"].shape[1])
             self.time_scale = tf / max(
                 0.5, k.estimate_ballistic_time_to_go(
                     float(state[k.STATE_Y]), float(state[k.STATE_VY])
                 )
             )
-            # One sequential-convexification refinement around the previous
-            # solution improves the T/m linearization and drag reference.
-            refined = self._solve_convex(
-                state, wind_estimate, tf, selected, soft_terminal=False
-            )
-            if refined is not None:
-                selected = refined
+            # Iterate sequential convexification around the latest physical
+            # solution. Every refinement re-linearizes T/m and aerodynamic
+            # forces about the preceding trajectory.
+            for _ in range(self.max_scp_iterations - 1):
+                refined = self._solve_convex(
+                    state, wind_estimate, tf, selected, soft_terminal=False
+                )
+                if refined is not None:
+                    selected = refined
+                else:
+                    break
         else:
             # G-FOLD's minimum-landing-error idea: preserve the hard vehicle,
             # thrust, mass, and path constraints while softening only the
             # terminal horizontal/velocity conditions.
             tf = time_candidates[len(time_candidates) // 2]
+            self.n = max(
+                self.minimum_horizon_steps,
+                int(math.ceil(tf / self.requested_update_interval_s)),
+            )
             reference = self._shifted_reference(
                 state, tf, elapsed, wind_estimate
             )
@@ -504,6 +533,8 @@ class GfoldInspiredMPC:
                 )
             )
 
+        self.n = int(selected["thrust"].shape[1])
+        self.first_control_duration_s = float(tf / self.n)
         thrust_first = np.asarray(selected["thrust"][:, 0], dtype=float)
         thrust_magnitude = float(np.linalg.norm(thrust_first))
         max_thrust = k.max_available_thrust(
