@@ -809,3 +809,37 @@ The design choices are informed by:
 
 **Current disposition: NO-GO for the 500-trial RSI evidence run until the candidate's CI diagnostic and six-seed replay are completed and reviewed.** This is a research-simulation controller, not a flight-control implementation.
 
+
+## Appendix K. Corrections after the first G-FOLD diagnostic
+
+**Assessment date:** 7 December 2026  
+**Diagnostic source revision:** 7e3efa2de8a340dae5d59e78d7879211ffec57f5  
+**Disposition:** **NO-GO.** The first full diagnostic on this revision produced no touchdowns.
+
+### K.1 Observed failure
+
+The first G-FOLD-branch 10-trial run completed all ten simulations but none reached touchdown before the simulation time limit. The reported horizontal offsets were approximately 8.8–9.9 km, and vertical speeds at the simulation cutoff were approximately 270–286 m/s downward. The per-trial guidance failure counter was 81. These are failed landings. The workflow also terminated while printing its summary because the report still referenced the removed completed_trials_denominator field; this prevented the six-seed replay and final output validation from running.
+
+The time-of-flight candidate set in that revision ended at 1.15 times ballistic time-to-go. A bounded-acceleration reachability check indicates that this upper bound is too short for the configured terminal position and low terminal-speed constraints in the initial entry case, especially after the 35-degree thrust cone reduces vertical acceleration. This is a model-based diagnosis, not proof that the expanded candidate set will solve the mission.
+
+### K.2 Guidance and plant consistency changes
+
+The correction set makes the existing plant gimbal model explicit as a rate-saturated first-order actuator with a 1.0 s time constant and 20 degrees/s maximum rate. The numerical integrator uses the closed-form actuator state at the midpoint and end of each integration interval. The terminal allocator predicts the same midpoint response when calculating the vertical thrust component.
+
+The first SOCP control vector is now treated as a time-averaged thrust-acceleration vector over its actual first interval. The actuator allocator numerically inverts the first-order response to find a setpoint that produces the requested average thrust direction and compensates throttle for the reduced average-vector magnitude during slewing. Physical thrust limits are checked after this compensation. The SOCP first-stage cone uses the set of average directions achievable from the current actuator state; its log-mass, thrust-cap and 4.5-g constraints account for the corresponding physical acceleration. Successive-convexification must also converge the first-stage actuator gain.
+
+Future control intervals still use a direction-rate approximation. The controller is therefore not a full attitude-state or six-degree-of-freedom optimiser, and this correction must not be described as complete actuator-dynamics optimisation.
+
+### K.3 Time search and backup allocation
+
+The fixed-time search now tests 1.20, 1.35 and 1.50 multiples of the current ballistic estimate instead of 0.85, 1.00 and 1.15. The new range is intended to include longer trajectories that can satisfy the touchdown speed boundary condition. It remains a finite heuristic search; infeasibility is still possible.
+
+The emergency guidance law now clips lateral demand using the same altitude-dependent thrust-angle envelope as the terminal law, rather than allowing large lateral error to consume braking authority without an explicit vertical-priority limit. It remains an unqualified simulation fallback.
+
+### K.4 Reporting and CI changes
+
+The Monte Carlo driver now uses the current summary schema consistently when printing the run summary and drawing the average-trajectory plot. The CI gate checks both the 10-trial experiment and the six fixed-seed replays. It verifies exact trial counts, absence of simulation exceptions, all four touchdown criteria (position, horizontal speed, vertical speed and attitude), positive propellant residual, plan/candidate/fallback accounting, and conic-solver accounting. Diagnostic artifacts are uploaded even when a validation step fails, so failed runs remain inspectable.
+
+### K.5 Validation still required
+
+These code changes are not evidence of successful landings. The updated unit suite, local SOCP test, ten-trial batch and six-seed replay must all complete on the same new commit. A result with any no-touchdown trial, failed touchdown threshold, solver fallback, or accounting inconsistency remains a NO-GO for the 500-trial dataset. Even a passing 10+6 screening battery does not establish a 500-trial reliability rate or validate the simplified 2-D model against a real vehicle.

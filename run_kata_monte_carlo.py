@@ -207,6 +207,13 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "socp_min_intervals": gfold_mpc.SOCP_MIN_INTERVALS,
             "socp_max_intervals": gfold_mpc.SOCP_MAX_INTERVALS,
         },
+        "gimbal_actuator": {
+            "model": "rate-saturated first-order response",
+            "time_constant_s": kata.GIMBAL_ACTUATOR_TIME_CONSTANT_S,
+            "maximum_rate_deg_s": kata.MAX_GIMBAL_RATE_DEG_S,
+            "first_stage_control": "time-averaged thrust direction with actuator-gain compensation",
+            "future_stage_control": "direction-rate approximation; not a full attitude-state optimisation",
+        },
         "guidance_configuration": {
             "architecture": "G-FOLD-inspired fuel-optimal receding-horizon powered descent",
             "transcription": "fixed-time multiple-shooting SOCP with sequential aerodynamic linearisation",
@@ -235,7 +242,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "aerodynamic_reference_convergence_tolerance_m_s2": gfold_mpc.SCVX_AERO_CONVERGENCE_TOL_M_S2,
             "objective": "integral thrust-acceleration norm plus small control-smoothing and reserve-shortfall penalties",
             "fuel_model": "convex log-mass dynamics with thrust-acceleration epigraph",
-            "time_of_flight_search_factors": [0.85, 1.0, 1.15],
+            "time_of_flight_search_factors": list(gfold_mpc.TIME_OF_FLIGHT_FACTORS),
         },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
@@ -624,7 +631,7 @@ def save_average_trajectory_plot(
     ax = axes[2, 1]
     ax.axis("off")
     text_lines = [
-        f"Completed trials: {success_data['completed_trials_denominator']}",
+        f"Completed trials: {summary['execution']['completed_trials']}",
         f"Successful landings: {success_data['successful_trials']}",
         f"Mission success: {success_data['probability_percent']:.2f}%"
         if success_data["probability_percent"] is not None else "Mission success: n/a",
@@ -637,13 +644,13 @@ def save_average_trajectory_plot(
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
         metric_line("Mean flight duration", "flight_time_s", "s"),
         "",
-        f"Solver non-convergence flags: {optimizer_data['total_nonconvergence_flags']}",
-        f"Finite candidate calls: {optimizer_data.get('finite_candidate_calls', 0)}",
-        f"Fallback command calls: {optimizer_data.get('fallback_calls', 0)}",
-        f"Trials with solver flags: {optimizer_data['trials_with_one_or_more_flags']}",
-        f"Mean flags per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
-        if optimizer_data["mean_flags_per_completed_trial"] is not None
-        else "Mean flags per trial: n/a",
+        f"Guidance-plan success: {optimizer_data['successful_guidance_plans']}/{optimizer_data['total_guidance_plan_attempts']}",
+        f"Plan success rate: {'n/a' if optimizer_data['guidance_plan_success_rate_percent'] is None else f'{optimizer_data['guidance_plan_success_rate_percent']:.2f}%'}",
+        f"Conic optimal calls: {optimizer_data['optimal_conic_solver_calls']}/{optimizer_data['total_conic_solver_calls']}",
+        f"Conic failures: {optimizer_data['failed_conic_solver_calls']}",
+        f"Backup guidance calls: {optimizer_data['fallback_calls']}",
+        f"Plan status counts: {optimizer_data['termination_message_counts']}",
+        f"Conic status counts: {optimizer_data['conic_solver_status_counts']}",
         "",
         f"Mean final altitude: {np.mean([float(r['final_altitude_m']) for r in rows if r.get('status') == 'completed']):.3f} m"
         if any(r.get("status") == "completed" for r in rows)
@@ -803,9 +810,10 @@ def run_experiment(args: argparse.Namespace) -> int:
     else:
         low, high = success["wilson_95_percent_confidence_interval_percent"]
         print(
-            f"Mission success probability: {success['probability_percent']:.2f}% "
-            f"(95% Wilson CI: {low:.2f}%–{high:.2f}%; "
-            f"n={success['completed_trials_denominator']})"
+            f"Operational mission success: {success['successful_trials']}/"
+            f"{success['attempted_trials_denominator']} "
+            f"({success['probability_percent']:.2f}%; "
+            f"95% Wilson CI: {low:.2f}%–{high:.2f}%)"
         )
     print(f"Completed trials: {summary['execution']['completed_trials']}")
     print(f"Simulation errors: {summary['execution']['simulation_errors']}")
@@ -817,12 +825,25 @@ def run_experiment(args: argparse.Namespace) -> int:
     print("Solver termination messages:")
     for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
         print(f"  {count:>6}  {message}")
+    plan_rate = summary["optimizer_diagnostics"]["guidance_plan_success_rate_percent"]
+    conic_rate = summary["optimizer_diagnostics"]["conic_solver_optimal_rate_percent"]
     print(
-        "Solver success rate: "
-        f"{summary['optimizer_diagnostics']['solver_success_rate_percent']:.2f}%"
-        if summary["optimizer_diagnostics"]["solver_success_rate_percent"] is not None
-        else "Solver success rate: n/a"
+        "Guidance-plan success rate: "
+        f"{plan_rate:.2f}%" if plan_rate is not None
+        else "Guidance-plan success rate: n/a"
     )
+    print(
+        "Conic optimal-call rate: "
+        f"{conic_rate:.2f}%" if conic_rate is not None
+        else "Conic optimal-call rate: n/a"
+    )
+    print("Guidance-plan status counts:")
+    for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
+        print(f"  {count:>6}  {message}")
+    print("Conic solver status counts:")
+    for status, count in summary["optimizer_diagnostics"]["conic_solver_status_counts"].items():
+        print(f"  {count:>6}  {status}")
+    print(f"Backup guidance calls: {summary['optimizer_diagnostics']['fallback_calls']}")
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
     if summary.get("average_trajectory_plot", {}).get("error"):

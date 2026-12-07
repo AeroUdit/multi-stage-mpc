@@ -101,6 +101,7 @@ STATE_THETA = 5
 
 MAX_TILT = math.radians(MAX_TILT_DEG)
 MAX_GIMBAL_RATE = math.radians(MAX_GIMBAL_RATE_DEG_S)
+GIMBAL_ACTUATOR_TIME_CONSTANT_S = 1.0
 
 
 @dataclass
@@ -179,6 +180,117 @@ def get_aero_forces(
     return drag + lift
 
 
+def gimbal_angle_response(theta: float, theta_target: float, elapsed_s: float) -> float:
+    """Exact response of the rate-saturated first-order gimbal actuator.
+
+    The plant has a 1 s first-order response time constant and a hard
+    MAX_GIMBAL_RATE angular-rate limit. This makes the previously implicit
+    actuator lag explicit and gives guidance one shared response model.
+    """
+    angle = float(theta)
+    target = float(np.clip(
+        theta_target,
+        math.pi / 2.0 - MAX_TILT,
+        math.pi / 2.0 + MAX_TILT,
+    ))
+    elapsed = max(0.0, float(elapsed_s))
+    if not all(math.isfinite(value) for value in (angle, target, elapsed)):
+        raise ValueError("Gimbal response inputs must be finite.")
+    if elapsed <= 0.0:
+        return angle
+
+    tau = GIMBAL_ACTUATOR_TIME_CONSTANT_S
+    error = target - angle
+    distance = abs(error)
+    if distance <= 1e-12:
+        return target
+
+    rate_tau = MAX_GIMBAL_RATE * tau
+    if distance > rate_tau:
+        saturation_time = (distance - rate_tau) / MAX_GIMBAL_RATE
+        if elapsed <= saturation_time:
+            travel = MAX_GIMBAL_RATE * elapsed
+        else:
+            travel = (
+                distance - rate_tau
+                + rate_tau * (1.0 - math.exp(-(elapsed - saturation_time) / tau))
+            )
+    else:
+        travel = distance * (1.0 - math.exp(-elapsed / tau))
+    return angle + math.copysign(min(distance, travel), error)
+
+
+def gimbal_average_thrust_vector(
+    theta_start: float,
+    theta_target: float,
+    duration_s: float,
+    samples: int = 48,
+) -> np.ndarray:
+    """Time-average inertial thrust direction over a held gimbal setpoint."""
+    duration = float(duration_s)
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError("Gimbal averaging duration must be finite and positive.")
+    if samples < 4:
+        raise ValueError("Gimbal averaging requires at least four samples.")
+    times = (np.arange(samples, dtype=float) + 0.5) * duration / samples
+    angles = np.fromiter(
+        (
+            gimbal_angle_response(theta_start, theta_target, float(time_s))
+            for time_s in times
+        ),
+        dtype=float,
+        count=samples,
+    )
+    return np.array([float(np.mean(np.cos(angles))), float(np.mean(np.sin(angles)))])
+
+
+def gimbal_target_for_average_direction(
+    theta_start: float,
+    desired_average_angle: float,
+    duration_s: float,
+) -> tuple[float, float]:
+    """Invert the actuator response for a requested average thrust direction.
+
+    Returns the commanded body-axis target angle and the norm of the average
+    unit-thrust vector. The latter is the acceleration attenuation caused by
+    gimbal motion during the interval.
+    """
+    desired = math.pi / 2.0 + math.atan2(
+        math.sin(float(desired_average_angle) - math.pi / 2.0),
+        math.cos(float(desired_average_angle) - math.pi / 2.0),
+    )
+    lower_target = math.pi / 2.0 - MAX_TILT
+    upper_target = math.pi / 2.0 + MAX_TILT
+    lower_vector = gimbal_average_thrust_vector(
+        theta_start, lower_target, duration_s
+    )
+    upper_vector = gimbal_average_thrust_vector(
+        theta_start, upper_target, duration_s
+    )
+    lower_angle = math.atan2(lower_vector[1], lower_vector[0])
+    upper_angle = math.atan2(upper_vector[1], upper_vector[0])
+    tolerance = 1e-5
+    if desired < lower_angle - tolerance or desired > upper_angle + tolerance:
+        raise ValueError("Requested average thrust direction is not reachable in this interval.")
+
+    lo = lower_target
+    hi = upper_target
+    for _ in range(36):
+        mid = 0.5 * (lo + hi)
+        mean_vector = gimbal_average_thrust_vector(theta_start, mid, duration_s)
+        mean_angle = math.atan2(mean_vector[1], mean_vector[0])
+        if mean_angle < desired:
+            lo = mid
+        else:
+            hi = mid
+    target = 0.5 * (lo + hi)
+    mean_vector = gimbal_average_thrust_vector(theta_start, target, duration_s)
+    gain = float(np.linalg.norm(mean_vector))
+    if not math.isfinite(gain) or gain <= 1e-6:
+        raise ValueError("Gimbal response produced an invalid average thrust gain.")
+    return target, gain
+
+
 def max_available_thrust(mass: float, dt: float) -> float:
     """Apply engine, acceleration and propellant-availability limits."""
     isp = get_isp(0.0)
@@ -208,7 +320,11 @@ def state_derivative(
         mdot = -thrust / (isp * G0)
 
     theta_target = math.pi / 2.0 - float(np.clip(tilt_command, -MAX_TILT, MAX_TILT))
-    theta_dot = float(np.clip(theta_target - theta, -MAX_GIMBAL_RATE, MAX_GIMBAL_RATE))
+    theta_dot = float(np.clip(
+        (theta_target - theta) / GIMBAL_ACTUATOR_TIME_CONSTANT_S,
+        -MAX_GIMBAL_RATE,
+        MAX_GIMBAL_RATE,
+    ))
 
     aero = get_aero_forces(vx, vy, y, theta, wind_x)
     if mass > 1e-9:
@@ -228,14 +344,18 @@ def integrate_state(
     wind_x: float,
 ) -> np.ndarray:
     """Second-order midpoint integration with dry-mass protection."""
+    target_theta = math.pi / 2.0 - float(np.clip(tilt_command, -MAX_TILT, MAX_TILT))
     k1 = state_derivative(state, throttle, tilt_command, dt, wind_x)
     midpoint = state + 0.5 * dt * k1
     midpoint[STATE_M] = max(DRY_MASS, midpoint[STATE_M])
+    midpoint[STATE_THETA] = gimbal_angle_response(
+        float(state[STATE_THETA]), target_theta, 0.5 * float(dt)
+    )
     k2 = state_derivative(midpoint, throttle, tilt_command, dt, wind_x)
     updated = state + dt * k2
     updated[STATE_M] = max(DRY_MASS, updated[STATE_M])
-    updated[STATE_THETA] = float(
-        np.clip(updated[STATE_THETA], math.pi / 2 - MAX_TILT, math.pi / 2 + MAX_TILT)
+    updated[STATE_THETA] = gimbal_angle_response(
+        float(state[STATE_THETA]), target_theta, float(dt)
     )
     return updated
 
@@ -599,24 +719,13 @@ def allocate_rate_limited_thrust(
     required_y = G + float(desired_ay) - float(aero[1]) / mass_safe
 
     desired_tilt = math.atan2(required_x, max(required_y, 1e-6))
-    desired_tilt = float(np.clip(desired_tilt, -MAX_TILT, MAX_TILT))
-    current_tilt = math.pi / 2.0 - theta
-    reachable_delta = MAX_GIMBAL_RATE * max(SIMULATION_DT, float(control_period_s))
-    commanded_tilt = float(np.clip(
-        desired_tilt,
-        current_tilt - reachable_delta,
-        current_tilt + reachable_delta,
-    ))
-    commanded_tilt = float(np.clip(commanded_tilt, -MAX_TILT, MAX_TILT))
-
+    commanded_tilt = float(np.clip(desired_tilt, -MAX_TILT, MAX_TILT))
     theta_target = math.pi / 2.0 - commanded_tilt
-    actual_step = float(np.clip(
-        theta_target - theta,
-        -MAX_GIMBAL_RATE * SIMULATION_DT,
-        MAX_GIMBAL_RATE * SIMULATION_DT,
-    ))
-    theta_mid = theta + 0.5 * actual_step
+    # Match the plant's rate-saturated first-order actuator at the RK2
+    # midpoint; the command is a setpoint, not an instantaneous achieved angle.
+    theta_mid = gimbal_angle_response(theta, theta_target, 0.5 * SIMULATION_DT)
     vertical_direction = max(0.25, math.sin(theta_mid))
+    del control_period_s
 
     # If the requested vector is unsaturated, this equals its magnitude.
     # Under pointing/rate saturation, it preserves the demanded vertical
@@ -701,6 +810,21 @@ def emergency_guidance_controller(
         )
         desired_ay = max(desired_ay, min(max_net_accel, required_deceleration))
     desired_ax = terminal_lateral_acceleration(x, vx)
+
+    # Apply the same vertical-priority lateral-demand envelope used by the
+    # terminal controller. Large downrange error must not force the backup
+    # law to spend its entire thrust vector on lateral acceleration.
+    aero = get_aero_forces(vx, vy, y, float(state[STATE_THETA]), float(wind_estimate))
+    mass_safe = max(float(mass), DRY_MASS)
+    required_vertical = max(
+        0.5, G + desired_ay - float(aero[1]) / mass_safe
+    )
+    required_horizontal = desired_ax - float(aero[0]) / mass_safe
+    lateral_limit = math.tan(terminal_attitude_tilt_limit(y)) * required_vertical
+    required_horizontal = float(np.clip(
+        required_horizontal, -lateral_limit, lateral_limit
+    ))
+    desired_ax = required_horizontal + float(aero[0]) / mass_safe
     return allocate_rate_limited_thrust(
         state, desired_ax, desired_ay, wind_estimate, control_period_s
     )

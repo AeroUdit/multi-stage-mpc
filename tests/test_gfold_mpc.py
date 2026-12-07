@@ -46,7 +46,7 @@ class WindEstimatorTests(unittest.TestCase):
 
 
 class ActuatorAllocationTests(unittest.TestCase):
-    def test_terminal_allocator_respects_angle_and_slew_limits(self) -> None:
+    def test_terminal_allocator_uses_setpoint_while_plant_enforces_slew(self) -> None:
         mass = 40_000.0
         state = np.array(
             [100.0, 300.0, -20.0, -35.0, mass, math.pi / 2.0],
@@ -64,10 +64,57 @@ class ActuatorAllocationTests(unittest.TestCase):
         self.assertGreaterEqual(throttle, 0.0)
         self.assertLessEqual(throttle, 1.0)
         self.assertLessEqual(abs(tilt), kata.MAX_TILT + 1e-10)
+        self.assertGreater(
+            abs(tilt), kata.MAX_GIMBAL_RATE * kata.SIMULATION_DT
+        )
+
+        updated = kata.integrate_state(
+            state, throttle, tilt, kata.SIMULATION_DT, wind_x=0.0
+        )
+        actual_change = abs(updated[kata.STATE_THETA] - state[kata.STATE_THETA])
         self.assertLessEqual(
-            abs(tilt),
+            actual_change,
             kata.MAX_GIMBAL_RATE * kata.SIMULATION_DT + 1e-10,
         )
+        target = math.pi / 2.0 - tilt
+        self.assertAlmostEqual(
+            updated[kata.STATE_THETA],
+            kata.gimbal_angle_response(
+                state[kata.STATE_THETA], target, kata.SIMULATION_DT
+            ),
+            places=12,
+        )
+
+    def test_gimbal_response_is_rate_saturated_then_first_order(self) -> None:
+        initial = math.pi / 2.0
+        target = initial + math.radians(30.0)
+        at_0_2 = kata.gimbal_angle_response(initial, target, 0.2)
+        at_1_5 = kata.gimbal_angle_response(initial, target, 1.5)
+        self.assertAlmostEqual(
+            math.degrees(at_0_2 - initial), 4.0, places=10
+        )
+        expected_after_saturation = 10.0 + 20.0 * (1.0 - math.exp(-1.0))
+        self.assertAlmostEqual(
+            math.degrees(at_1_5 - initial),
+            expected_after_saturation,
+            places=8,
+        )
+
+    def test_average_direction_inverse_accounts_for_actuator_attenuation(self) -> None:
+        initial = math.pi / 2.0
+        desired_average = initial - math.radians(1.0)
+        duration = 0.2
+        target, gain = kata.gimbal_target_for_average_direction(
+            initial, desired_average, duration
+        )
+        average_vector = kata.gimbal_average_thrust_vector(
+            initial, target, duration
+        )
+        recovered_angle = math.atan2(average_vector[1], average_vector[0])
+        self.assertAlmostEqual(recovered_angle, desired_average, places=5)
+        self.assertGreater(gain, 0.0)
+        self.assertLessEqual(gain, 1.0)
+        self.assertAlmostEqual(gain, float(np.linalg.norm(average_vector)), places=12)
 
     def test_terminal_attitude_envelope_fades_to_touchdown_limit(self) -> None:
         ground_limit = kata.terminal_attitude_tilt_limit(0.0)
@@ -83,7 +130,7 @@ class ActuatorAllocationTests(unittest.TestCase):
     def test_emergency_guidance_is_not_zero_thrust_when_braking_is_needed(self) -> None:
         mass = 40_000.0
         state = np.array(
-            [20.0, 100.0, -2.0, -60.0, mass, math.pi / 2.0],
+            [1000.0, 50.0, -100.0, -60.0, mass, math.pi / 2.0],
             dtype=float,
         )
         throttle, tilt = kata.emergency_guidance_controller(
@@ -91,7 +138,10 @@ class ActuatorAllocationTests(unittest.TestCase):
         )
         self.assertGreater(throttle, 0.0)
         self.assertLessEqual(throttle, 1.0)
-        self.assertLessEqual(abs(tilt), kata.MAX_TILT + 1e-10)
+        self.assertLessEqual(
+            abs(tilt),
+            kata.terminal_attitude_tilt_limit(state[kata.STATE_Y]) + 1e-10,
+        )
 
 
 class ConvexGuidanceTests(unittest.TestCase):

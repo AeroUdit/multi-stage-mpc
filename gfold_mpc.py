@@ -30,7 +30,9 @@ SOCP_MIN_INTERVALS = 8
 SCVX_ITERATIONS = 4
 SCVX_SLEW_TOL_RAD = math.radians(0.75)
 SCVX_AERO_CONVERGENCE_TOL_M_S2 = 1.0
+SCVX_ACTUATOR_GAIN_TOL = 0.002
 SCVX_MAX_SOLVER_ITERATIONS = 150
+TIME_OF_FLIGHT_FACTORS = (1.20, 1.35, 1.50)
 TERMINAL_VELOCITY_TARGET = -kata.TARGET_TOUCHDOWN_SPEED
 TERMINAL_POSITION_TOL_M = 0.03
 TERMINAL_VELOCITY_TOL_M_S = 0.03
@@ -129,6 +131,7 @@ class GfoldInspiredMPC:
         controls: np.ndarray,
         dt: np.ndarray,
         wind_estimate: float,
+        first_stage_gain: float = 1.0,
     ) -> np.ndarray:
         """Freeze aerodynamic acceleration along the current SCvx reference."""
         n = len(dt)
@@ -152,9 +155,9 @@ class GfoldInspiredMPC:
             y_next = y + step * vy + 0.5 * step * step * acceleration[1]
             vx_next = vx + step * acceleration[0]
             vy_next = vy + step * acceleration[1]
-            mass_next = mass * math.exp(
-                -step * float(np.linalg.norm(u)) / c
-            )
+            actuator_gain = first_stage_gain if k == 0 else 1.0
+            physical_acceleration = float(np.linalg.norm(u)) / max(actuator_gain, 1e-6)
+            mass_next = mass * math.exp(-step * physical_acceleration / c)
             x, y, vx, vy, mass = x_next, max(0.0, y_next), vx_next, vy_next, max(kata.DRY_MASS, mass_next)
             theta = theta_ref
         return aero_accel
@@ -165,6 +168,7 @@ class GfoldInspiredMPC:
         dt: np.ndarray,
         aero_accel: np.ndarray,
         reference_controls: np.ndarray,
+        first_stage_gain: float = 1.0,
     ) -> tuple[cp.Problem, dict[str, Any]]:
         n = len(dt)
         mass0 = max(float(state0[kata.STATE_M]), kata.DRY_MASS)
@@ -172,7 +176,9 @@ class GfoldInspiredMPC:
         z_dry = math.log(kata.DRY_MASS)
         z_reserve = math.log(kata.DRY_MASS + kata.RESERVE_FUEL_START)
         current_theta = float(state0[kata.STATE_THETA])
-        current_tilt = math.pi / 2.0 - current_theta
+        first_stage_gain = float(first_stage_gain)
+        if not math.isfinite(first_stage_gain) or not 0.0 < first_stage_gain <= 1.0:
+            raise ValueError("First-stage actuator gain must lie in (0, 1].")
         ref_dirs = GfoldInspiredMPC._reference_directions(reference_controls, current_theta)
 
         r = cp.Variable((2, n + 1))
@@ -199,50 +205,79 @@ class GfoldInspiredMPC:
 
         for k in range(n):
             h = float(dt[k])
+            actuator_gain = first_stage_gain if k == 0 else 1.0
             acceleration = u[:, k] + g_vec + np.asarray(aero_accel[:, k], dtype=float)
             constraints += [
                 r[:, k + 1] == r[:, k] + h * v[:, k] + 0.5 * h * h * acceleration,
                 v[:, k + 1] == v[:, k] + h * acceleration,
-                z[k + 1] == z[k] - h * gamma[k] / (kata.ISP_SEA * kata.G0),
+                z[k + 1] == z[k] - h * gamma[k] / (
+                    actuator_gain * kata.ISP_SEA * kata.G0
+                ),
                 cp.norm(u[:, k], 2) <= gamma[k],
-                gamma[k] <= kata.TARGET_MAX_G * kata.G,
+                # u[0] is the first-stage time-averaged acceleration vector.
+                # Divide by the actuator gain to recover actual thrust acceleration.
+                gamma[k] <= actuator_gain * kata.TARGET_MAX_G * kata.G,
                 # Tangent lower bound of exp(-z): conservative physical thrust cap.
-                gamma[k] <= thrust_slope * (1.0 + z0 - z[k]),
+                gamma[k] <= actuator_gain * thrust_slope * (1.0 + z0 - z[k]),
                 # Two-dimensional thrust cone: upward thrust within +/- MAX_TILT.
                 u[1, k] >= 0.0,
                 u[0, k] <= max_tilt * u[1, k],
                 -u[0, k] <= max_tilt * u[1, k],
             ]
 
-            active_reference_indices = [
-                j for j in range(k)
-                if float(np.linalg.norm(reference_controls[:, j])) > 1e-5
-            ]
-            if not active_reference_indices:
-                centre = np.array([math.cos(current_theta), math.sin(current_theta)])
-                midpoint_separation = float(np.sum(dt[:k])) + 0.5 * h
-            else:
-                last_active = active_reference_indices[-1]
-                centre = ref_dirs[last_active]
-                midpoint_separation = (
-                    0.5 * float(dt[last_active])
-                    + float(np.sum(dt[last_active + 1:k]))
-                    + 0.5 * h
+            if k == 0:
+                # The first control is an average thrust vector over the actual
+                # actuator response, not the instantaneous commanded direction.
+                max_positive_tilt_vector = kata.gimbal_average_thrust_vector(
+                    current_theta,
+                    math.pi / 2.0 - kata.MAX_TILT,
+                    h,
                 )
-            # Direction-cone separation is measured between control-interval
-            # midpoints; coast intervals correctly contribute rotation time.
-            delta = float(np.clip(
-                rate * midpoint_separation,
-                math.radians(0.25),
-                math.radians(85.0),
-            ))
-            perpendicular = np.array([-centre[1], centre[0]])
-            along = centre[0] * u[0, k] + centre[1] * u[1, k]
-            across = perpendicular[0] * u[0, k] + perpendicular[1] * u[1, k]
-            constraints += [
-                along >= 0.0,
-                cp.abs(across) <= math.tan(delta) * along,
-            ]
+                max_negative_tilt_vector = kata.gimbal_average_thrust_vector(
+                    current_theta,
+                    math.pi / 2.0 + kata.MAX_TILT,
+                    h,
+                )
+                positive_ray = max_positive_tilt_vector / max(
+                    float(np.linalg.norm(max_positive_tilt_vector)), 1e-9
+                )
+                negative_ray = max_negative_tilt_vector / max(
+                    float(np.linalg.norm(max_negative_tilt_vector)), 1e-9
+                )
+                constraints += [
+                    positive_ray[0] * u[1, k] - positive_ray[1] * u[0, k] >= 0.0,
+                    negative_ray[0] * u[1, k] - negative_ray[1] * u[0, k] <= 0.0,
+                ]
+            else:
+                active_reference_indices = [
+                    j for j in range(k)
+                    if float(np.linalg.norm(reference_controls[:, j])) > 1e-5
+                ]
+                if not active_reference_indices:
+                    centre = np.array([math.cos(current_theta), math.sin(current_theta)])
+                    midpoint_separation = float(np.sum(dt[:k])) + 0.5 * h
+                else:
+                    last_active = active_reference_indices[-1]
+                    centre = ref_dirs[last_active]
+                    midpoint_separation = (
+                        0.5 * float(dt[last_active])
+                        + float(np.sum(dt[last_active + 1:k]))
+                        + 0.5 * h
+                    )
+                # Future intervals retain a direction-rate approximation; the
+                # first interval is constrained by the plant's exact averaged response.
+                delta = float(np.clip(
+                    rate * midpoint_separation,
+                    math.radians(0.25),
+                    math.radians(85.0),
+                ))
+                perpendicular = np.array([-centre[1], centre[0]])
+                along = centre[0] * u[0, k] + centre[1] * u[1, k]
+                across = perpendicular[0] * u[0, k] + perpendicular[1] * u[1, k]
+                constraints += [
+                    along >= 0.0,
+                    cp.abs(across) <= math.tan(delta) * along,
+                ]
 
         # Fixed-time pinpoint terminal boundary conditions (G-FOLD architecture).
         constraints += [
@@ -251,7 +286,9 @@ class GfoldInspiredMPC:
             reserve_shortfall >= z_reserve - z[n],
         ]
 
-        impulse_cost = cp.sum(cp.multiply(dt, gamma))
+        stage_gains = np.ones(n, dtype=float)
+        stage_gains[0] = first_stage_gain
+        impulse_cost = cp.sum(cp.multiply(dt, gamma / stage_gains))
         smoothness_cost = 0.015 * cp.sum_squares(
             (u[:, 1:] - u[:, :-1]) / (kata.TARGET_MAX_G * kata.G)
         )
@@ -309,12 +346,13 @@ class GfoldInspiredMPC:
         last_solution: dict[str, Any] | None = None
         converged = False
 
+        first_stage_gain = 1.0
         for scvx_iteration in range(1, SCVX_ITERATIONS + 1):
             aero = self._reference_aerodynamics(
-                state0, reference_controls, dt, wind_estimate
+                state0, reference_controls, dt, wind_estimate, first_stage_gain
             )
             problem, variables = self._build_solve(
-                state0, dt, aero, reference_controls
+                state0, dt, aero, reference_controls, first_stage_gain
             )
             self.conic_solve_count += 1
             try:
@@ -362,6 +400,8 @@ class GfoldInspiredMPC:
                 return None
 
             control_norms = np.linalg.norm(controls, axis=0)
+            physical_control_norms = control_norms.copy()
+            physical_control_norms[0] /= first_stage_gain
             if np.min(z_values) < math.log(kata.DRY_MASS) - 1e-6:
                 return None
             if np.max(control_norms - gamma) > 1e-4:
@@ -370,17 +410,17 @@ class GfoldInspiredMPC:
             # the fuel-optimal objective should make gamma = ||u|| numerically.
             if np.max(gamma - control_norms) > 1e-3:
                 return None
-            if np.max(control_norms - kata.TARGET_MAX_G * kata.G) > 1e-3:
+            if np.max(physical_control_norms - kata.TARGET_MAX_G * kata.G) > 1e-3:
                 return None
             node_masses = np.exp(z_values[:-1])
             physical_thrust_limits = np.minimum(
                 kata.TARGET_MAX_G * kata.G,
                 kata.F_MAX / node_masses,
             )
-            if np.max(control_norms - physical_thrust_limits) > 1e-3:
+            if np.max(physical_control_norms - physical_thrust_limits) > 1e-3:
                 return None
             expected_z = math.log(max(float(state0[kata.STATE_M]), kata.DRY_MASS)) - (
-                np.concatenate(([0.0], np.cumsum(dt * control_norms)))
+                np.concatenate(([0.0], np.cumsum(dt * physical_control_norms)))
                 / (kata.ISP_SEA * kata.G0)
             )
             if np.max(np.abs(z_values - expected_z)) > 2e-5:
@@ -403,7 +443,7 @@ class GfoldInspiredMPC:
                 return None
 
             updated_aero = self._reference_aerodynamics(
-                state0, controls, dt, wind_estimate
+                state0, controls, dt, wind_estimate, first_stage_gain
             )
             aero_residual = float(np.max(
                 np.linalg.norm(updated_aero - aero, axis=0)
@@ -411,6 +451,19 @@ class GfoldInspiredMPC:
             slew_consistent = self._slew_is_consistent(
                 controls, float(state0[kata.STATE_THETA]), dt
             )
+            first_control_norm = float(np.linalg.norm(controls[:, 0]))
+            if first_control_norm < 1e-5:
+                updated_gain = 1.0
+            else:
+                try:
+                    _, updated_gain = kata.gimbal_target_for_average_direction(
+                        float(state0[kata.STATE_THETA]),
+                        math.atan2(float(controls[1, 0]), float(controls[0, 0])),
+                        float(dt[0]),
+                    )
+                except ValueError:
+                    return None
+            actuator_gain_residual = abs(updated_gain - first_stage_gain)
 
             last_solution = {
                 "controls": controls,
@@ -423,6 +476,8 @@ class GfoldInspiredMPC:
                 "terminal_position_error": terminal_position_error,
                 "terminal_velocity_error": terminal_velocity_error,
                 "aero_reference_residual_m_s2": aero_residual,
+                "first_stage_actuator_gain": float(first_stage_gain),
+                "actuator_gain_residual": float(actuator_gain_residual),
                 "successive_convexification_iterations": scvx_iteration,
                 "time_of_flight": float(time_of_flight_s),
             }
@@ -430,9 +485,11 @@ class GfoldInspiredMPC:
             if (
                 slew_consistent
                 and aero_residual <= SCVX_AERO_CONVERGENCE_TOL_M_S2
+                and actuator_gain_residual <= SCVX_ACTUATOR_GAIN_TOL
             ):
                 converged = True
                 return last_solution
+            first_stage_gain = float(updated_gain)
             reference_controls = controls.copy()
 
         return last_solution if (
@@ -447,61 +504,46 @@ class GfoldInspiredMPC:
         self,
         state: np.ndarray,
         controls: np.ndarray,
-        control_period_s: float,
-    ) -> tuple[float, float]:
+        first_interval_s: float,
+    ) -> tuple[float, float, float, float]:
         first = controls[:, 0]
+        theta_now = float(state[kata.STATE_THETA])
         coast_before_burn = float(np.linalg.norm(first)) < 1e-4
-        if coast_before_burn and controls.shape[1] > 1:
-            first_nonzero = next(
+
+        if coast_before_burn:
+            next_active = next(
                 (controls[:, k] for k in range(1, controls.shape[1])
                  if float(np.linalg.norm(controls[:, k])) >= 1e-4),
                 first,
             )
-            desired_average_tilt = _control_tilt(
-                first_nonzero, math.pi / 2.0 - float(state[kata.STATE_THETA])
+            desired_tilt = _control_tilt(
+                next_active, math.pi / 2.0 - theta_now
             )
-        else:
-            desired_average_tilt = _control_tilt(
-                first, math.pi / 2.0 - float(state[kata.STATE_THETA])
+            theta_target = math.pi / 2.0 - float(np.clip(
+                desired_tilt, -kata.MAX_TILT, kata.MAX_TILT
+            ))
+            return 0.0, float(math.pi / 2.0 - theta_target), 0.0, 1.0
+
+        desired_average_angle = math.atan2(float(first[1]), float(first[0]))
+        theta_target, actuator_gain = kata.gimbal_target_for_average_direction(
+            theta_now, desired_average_angle, float(first_interval_s)
+        )
+        tilt_command = float(math.pi / 2.0 - theta_target)
+
+        mass = max(float(state[kata.STATE_M]), kata.DRY_MASS)
+        available_thrust = kata.max_available_thrust(mass, kata.SIMULATION_DT)
+        available_acceleration = available_thrust / mass
+        requested_acceleration = float(np.linalg.norm(first)) / actuator_gain
+        if requested_acceleration > available_acceleration + 1e-3:
+            raise RuntimeError(
+                "First-stage actuator compensation exceeds the available physical thrust."
             )
-
-        theta_now = float(state[kata.STATE_THETA])
-        theta_average = math.pi / 2.0 - desired_average_tilt
-        # During a zero-thrust first interval, use that interval to pre-position
-        # for the next powered segment. Otherwise invert the mid-interval angle
-        # to obtain the end-of-period actuator setpoint.
-        theta_target = (
-            theta_average if coast_before_burn
-            else 2.0 * theta_average - theta_now
-        )
-        maximum_angle_change = kata.MAX_GIMBAL_RATE * max(
-            kata.SIMULATION_DT, float(control_period_s)
-        )
-        theta_target = float(np.clip(
-            theta_target,
-            theta_now - maximum_angle_change,
-            theta_now + maximum_angle_change,
-        ))
-        theta_target = float(np.clip(
-            theta_target,
-            math.pi / 2.0 - kata.MAX_TILT,
-            math.pi / 2.0 + kata.MAX_TILT,
-        ))
-        tilt_command = math.pi / 2.0 - theta_target
-
-        available_thrust = kata.max_available_thrust(
-            float(state[kata.STATE_M]), kata.SIMULATION_DT
-        )
-        available_acceleration = available_thrust / max(
-            float(state[kata.STATE_M]), kata.DRY_MASS
-        )
-        requested_acceleration = float(np.linalg.norm(first))
         throttle = float(np.clip(
             requested_acceleration / max(available_acceleration, 1e-6),
             0.0,
             1.0,
         ))
-        return throttle, float(np.clip(tilt_command, -kata.MAX_TILT, kata.MAX_TILT))
+        return throttle, tilt_command, requested_acceleration, actuator_gain
 
     def track_command(
         self,
@@ -565,9 +607,8 @@ class GfoldInspiredMPC:
                 candidate_times = [remaining]
             else:
                 candidate_times = [
-                    max(period + 0.5, 0.85 * ballistic_tgo),
-                    max(period + 0.5, ballistic_tgo),
-                    max(period + 0.5, 1.15 * ballistic_tgo),
+                    max(period + 0.5, factor * ballistic_tgo)
+                    for factor in TIME_OF_FLIGHT_FACTORS
                 ]
 
             candidates: list[dict[str, Any]] = []
@@ -582,7 +623,7 @@ class GfoldInspiredMPC:
             # If the tracked time-to-go became infeasible after model mismatch,
             # reinitialise the time search around the current ballistic estimate.
             if not candidates and remaining is not None:
-                for factor in (0.85, 1.0, 1.15):
+                for factor in TIME_OF_FLIGHT_FACTORS:
                     tf = float(min(
                         kata.MAX_FLIGHT_TIME,
                         max(period + 0.5, factor * ballistic_tgo),
@@ -598,20 +639,24 @@ class GfoldInspiredMPC:
 
             selected = min(candidates, key=lambda item: item["objective"])
             controls = np.asarray(selected["controls"], dtype=float)
-            command = self._allocate_first_command(state, controls, period)
+            command = self._allocate_first_command(
+                state, controls, float(selected["dt"][0])
+            )
+            throttle_command, tilt_command, physical_acceleration, actuator_gain = command
 
             # Final command sanity check and plan bookkeeping.
             if (
                 not all(math.isfinite(value) for value in command)
-                or not 0.0 <= command[0] <= 1.0
-                or abs(command[1]) > kata.MAX_TILT + 1e-9
+                or not 0.0 <= throttle_command <= 1.0
+                or abs(tilt_command) > kata.MAX_TILT + 1e-9
+                or not 0.0 < actuator_gain <= 1.0
             ):
                 raise RuntimeError("SOCP command failed final actuator-bound validation.")
 
             self.previous_controls = controls.copy()
             self.previous_midpoints = np.asarray(selected["midpoints"], dtype=float).copy()
-            self.active_acceleration = float(np.linalg.norm(controls[:, 0]))
-            self.active_tilt_command = float(command[1])
+            self.active_acceleration = float(physical_acceleration)
+            self.active_tilt_command = float(tilt_command)
             self.remaining_plan_time_s = float(selected["time_of_flight"])
             self.last_objective = float(selected["objective"])
             self.last_terminal_position_error_m = float(selected["terminal_position_error"])
@@ -621,7 +666,7 @@ class GfoldInspiredMPC:
             self.successful_solves += 1
             self.finite_candidate_count += 1
             self.status_counts["optimal"] = self.status_counts.get("optimal", 0) + 1
-            return command
+            return float(throttle_command), float(tilt_command)
 
         except Exception as exc:
             self.last_success = False

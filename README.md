@@ -48,20 +48,22 @@ The epigraph variable \(\gamma_k\) makes integrated thrust-acceleration norm a c
 - Maximum acceleration (4.5 g).
 - A conservative affine upper bound on \(T_{\max}/m\), obtained from the tangent lower bound of \(\exp(-z)\).
 - A convex upward thrust-pointing cone of ±35°.
-- Local direction-rate constraints using the 20°/s actuator limit.
+- A first-stage attainable-direction cone computed from the plant's rate-saturated first-order gimbal response; later stages retain a local 20°/s direction-rate approximation.
 - A nonnegative-altitude path constraint.
 - Fixed-time terminal position and velocity constraints.
 - A soft 2,000 kg reserve penalty. The reserve is **not** a hard protected minimum.
 
-The solver checks three candidate times based on the current ballistic time-to-go (0.85, 1.0 and 1.15 multipliers). Each candidate is updated through up to four successive aerodynamic-linearisation passes, and is accepted only when both the pointing-rate check passes and the maximum change in predicted aerodynamic acceleration is at most 1.0 m/s². The first action is applied, then the problem is solved again using a warm start interpolated in elapsed physical time.
+The solver searches candidate times at 1.20, 1.35 and 1.50 times the current ballistic time-to-go. The earlier 0.85/1.00/1.15 window was too short for the fixed touchdown-velocity boundary condition in the initial entry case; the first 10-trial diagnostic on that revision had no touchdowns. Each feasible candidate is updated through up to four successive aerodynamic-linearisation passes. Acceptance also requires convergence of the first-interval actuator gain. The first action is applied, then the problem is solved again using a warm start interpolated in elapsed physical time.
 
 ## Wind, actuator and fallback corrections
 
 **Wind estimate:** the plant has an Ornstein–Uhlenbeck horizontal wind disturbance. Guidance no longer receives the hidden plant wind state. It receives a synthetic sensor measurement with 5 m/s standard deviation, 0.4 s delay and a 1 s low-pass filter. These are explicit *simulation stress assumptions*, not validated specifications for a real sensor.
 
-**Terminal allocator:** the desired thrust direction is clipped to the 35° cone and to the direction reachable under the gimbal-rate limit before throttle is calculated. When the lateral demand cannot be met, the allocator prioritises vertical braking. Between the 100 m handover and contact, the terminal law progressively reduces its permitted lateral thrust direction from 35° to the 5° touchdown-attitude limit, allowing the attitude to return toward vertical.
+**Gimbal and terminal allocator:** the plant uses an explicit 1 s first-order actuator response with a 20°/s rate saturation. The numerical integrator propagates that response exactly at its midpoint and endpoint. The terminal allocator predicts the same midpoint angle when calculating the vertical thrust component; a commanded angle is a setpoint, not an instantaneous achieved angle. Under lateral saturation, vertical braking is prioritised. Between the 100 m handover and contact, the terminal law progressively reduces its permitted lateral thrust direction from 35° to the 5° touchdown-attitude limit.
 
-**Emergency backup:** an infeasible or invalid SOCP result invokes a bounded, state-based braking/landing feedback law. It recomputes the command from the current state and wind estimate rather than reusing a stale command or silently defaulting to zero throttle. This is a simulation fallback, not a certified abort system.
+**SOCP first action:** the first planned vector is interpreted as a time-averaged thrust-acceleration vector over the actual first control interval. The allocator inverts the plant gimbal response to find the setpoint that produces the requested average direction and compensates throttle for the reduced average-vector magnitude during slewing. Physical thrust limits are checked after this compensation. Future prediction intervals still use a direction-rate approximation rather than a full attitude-state optimisation.
+
+**Emergency backup:** an infeasible or invalid SOCP result invokes a bounded, state-based braking/landing feedback law. It recomputes the command from the current state and wind estimate, clips lateral demand to the available vertical-braking envelope, and does not reuse a stale command or silently default to zero throttle. This is a simulation fallback, not a certified abort system.
 
 **Ignition trigger:** the ballistic stopping-distance estimate uses the current fuel-limited one-step thrust capability and assumes that the maximum 35° tilt may be needed. It applies a 1.30 stopping-distance multiplier plus a 75 m trigger margin. If the current fuel-limited thrust cannot create positive vertical braking acceleration at the maximum allowed tilt, the trigger fires immediately. This is a conservative heuristic, not a formal reachability guarantee.
 
@@ -101,7 +103,7 @@ Do not tune the controller during a Monte Carlo batch. Preserve all failures and
 ## Model limitations
 
 - Two-dimensional point-mass translational model; not a 3-D, six-degree-of-freedom vehicle.
-- The SOCP optimises translational thrust acceleration. Rate limits are enforced through convex constraints on successive thrust directions, while plant attitude is propagated separately; this is not a full attitude-state trajectory optimisation.
+- The SOCP's first interval accounts for the plant gimbal's averaged direction and thrust-magnitude attenuation. Future intervals use a direction-rate approximation; this is not a full attitude-state trajectory optimisation.
 - Aerodynamic force is frozen along a reference trajectory and iteratively updated. The resulting sequential-convexification scheme is not globally convex as a whole and has no inherited G-FOLD global-optimality guarantee.
 - The time-of-flight search is a finite heuristic candidate set, not a proof that a feasible solution exists.
 - The terminal law below 100 m is feedback control rather than the SOCP.
