@@ -8,7 +8,11 @@ on:
     branches: [main]
 
 jobs:
+  validate:
+    uses: ./.github/workflows/python-syntax.yml
+
   diagnostic:
+    needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

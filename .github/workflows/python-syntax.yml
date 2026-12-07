@@ -1,6 +1,7 @@
 name: Python validation
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
