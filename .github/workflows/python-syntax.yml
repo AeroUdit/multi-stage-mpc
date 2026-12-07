@@ -164,6 +164,7 @@ jobs:
               "optimizer_fallback_count": 0, "optimizer_invalid_candidates": 0,
               "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
               "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
+              "landing_tilt_deg": 1.0,
               "fuel_consumed_kg": 100.0, "fuel_remaining_kg": 23900.0,
               "flight_time_s": 100.0,
           }
