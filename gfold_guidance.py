@@ -21,7 +21,7 @@ class GfoldInspiredMPC:
     def __init__(
         self,
         vehicle_module: Any,
-        horizon_steps: int = 40,
+        horizon_steps: int = 16,
         max_scp_iterations: int = 2,
     ) -> None:
         if horizon_steps < 12:
