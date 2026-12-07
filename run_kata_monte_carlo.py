@@ -827,7 +827,7 @@ def run_experiment(args: argparse.Namespace) -> int:
     print(f"Completed trials: {summary['execution']['completed_trials']}")
     print(f"Simulation errors: {summary['execution']['simulation_errors']}")
     print(
-        "Trials with optimiser non-convergence flags: "
+        "Trials with one or more failed guidance replans: "
         f"{summary['optimizer_diagnostics']['trials_with_one_or_more_flags']}"
     )
     print(f"Failed replans: {summary['optimizer_diagnostics']['failed_replans']}")
@@ -838,10 +838,10 @@ def run_experiment(args: argparse.Namespace) -> int:
     for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
         print(f"  {count:>6}  {message}")
     print(
-        "Solver success rate: "
-        f"{summary['optimizer_diagnostics']['solver_success_rate_percent']:.2f}%"
-        if summary["optimizer_diagnostics"]["solver_success_rate_percent"] is not None
-        else "Solver success rate: n/a"
+        "Exact OPTIMAL conic status rate: "
+        f"{summary['optimizer_diagnostics']['exact_optimal_status_rate_percent']:.2f}%"
+        if summary["optimizer_diagnostics"]["exact_optimal_status_rate_percent"] is not None
+        else "Exact OPTIMAL conic status rate: n/a"
     )
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
