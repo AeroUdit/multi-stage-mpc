@@ -453,7 +453,8 @@ class GfoldPoweredDescentMPC:
             self.last_success = False
             self.fallback_count += 1
             self.invalid_candidate_count += 1
-            return kata.backup_landing_controller(state, wind_estimate=0.0)
+            self.last_solution_status = "invalid_observed_state"
+            return 0.0, 0.0
 
         elapsed_time_s = max(0.0, float(elapsed_time_s))
         shift_time_s = 0.0
