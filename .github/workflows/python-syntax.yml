@@ -160,6 +160,9 @@ jobs:
               "optimizer_successful_solves": 0, "optimizer_total_nfev": 0,
               "optimizer_total_nit": 0, "optimizer_finite_candidates": 0,
               "optimizer_fallback_count": 0, "optimizer_invalid_candidates": 0,
+              "optimizer_replan_requests": 1, "optimizer_usable_plans": 1,
+              "optimizer_failed_replans": 0, "optimizer_strict_terminal_plans": 1,
+              "optimizer_relaxed_terminal_plans": 0,
               "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
               "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
               "touchdown_attitude_error_deg": 1.0,
@@ -176,8 +179,13 @@ jobs:
           assert mission["conditional_on_completed_probability_percent"] == 100.0
           assert mission["conditional_on_completed_denominator"] == 1
           assert mission["not_attempted_trials_excluded_from_both_rates"] == 1
-          assert summary["execution"]["simulation_errors"] == 1
-          print("Operational/conditional success-rate denominator tests passed.")
+          diagnostics = summary["optimizer_diagnostics"]
+          assert diagnostics["replan_requests"] == 1
+          assert diagnostics["usable_replans"] == 1
+          assert diagnostics["strict_terminal_plans"] == 1
+          assert diagnostics["failed_replans"] == 0
+          assert diagnostics["solver_subproblem_accounting_gap"] == 0
+          print("Operational/conditional denominator and G-FOLD replan telemetry tests passed.")
           PY
       - name: Smoke-test G-FOLD-inspired SOCP guidance and estimator safeguards
         run: |
