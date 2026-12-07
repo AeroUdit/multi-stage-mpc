@@ -674,6 +674,58 @@ def update_wind(wind_x: float, dt: float, rng: np.random.Generator) -> float:
     return decay * wind_x + innovation_std * float(rng.normal())
 
 
+class DelayedWindEstimator:
+    """Delayed, noisy and low-pass-filtered wind measurement model.
+
+    The plant wind is used only to synthesize a sensor measurement. Guidance
+    receives the filtered estimate, not the simulator's hidden wind state.
+    Sensor noise, delay and filter time constant are configurable and recorded
+    as simulation assumptions rather than claimed hardware specifications.
+    """
+
+    def __init__(
+        self,
+        measurement_std: float = WIND_SENSOR_STD,
+        delay_s: float = WIND_SENSOR_DELAY,
+        filter_time_constant_s: float = 1.0,
+    ) -> None:
+        if measurement_std < 0.0 or delay_s < 0.0 or filter_time_constant_s <= 0.0:
+            raise ValueError("Wind estimator noise/delay must be non-negative and filter time constant positive.")
+        self.measurement_std = float(measurement_std)
+        self.delay_s = float(delay_s)
+        self.filter_time_constant_s = float(filter_time_constant_s)
+        self.history: deque[tuple[float, float]] = deque()
+        self.estimate = 0.0
+        self.last_update_time: Optional[float] = None
+
+    def observe(
+        self,
+        time_s: float,
+        true_wind_x: float,
+        rng: np.random.Generator,
+    ) -> float:
+        """Return the latest delayed sensor estimate at the requested time."""
+        now = float(time_s)
+        if not math.isfinite(now) or not math.isfinite(float(true_wind_x)):
+            raise ValueError("Wind measurement inputs must be finite.")
+        measurement = float(true_wind_x) + float(rng.normal(0.0, self.measurement_std))
+        self.history.append((now, measurement))
+        delayed_time = now - self.delay_s
+        while len(self.history) > 1 and self.history[1][0] <= delayed_time:
+            self.history.popleft()
+
+        if self.history and self.history[0][0] <= delayed_time:
+            raw_measurement = self.history[0][1]
+            dt = (
+                SIMULATION_DT if self.last_update_time is None
+                else max(0.0, now - self.last_update_time)
+            )
+            alpha = 1.0 - math.exp(-dt / self.filter_time_constant_s)
+            self.estimate += alpha * (raw_measurement - self.estimate)
+        self.last_update_time = now
+        return float(self.estimate)
+
+
 def run_single_simulation(
     rng: np.random.Generator, keep_trajectory: bool = False
 ) -> SimulationResult:
@@ -696,7 +748,7 @@ def run_single_simulation(
     tilt_command = 0.0
     next_mpc_update = 0.0
     wind_x = float(rng.normal(0.0, WIND_STD))
-    wind_measurement_history: deque[tuple[float, float]] = deque()
+    wind_estimator = DelayedWindEstimator()
     wind_estimate = 0.0
     optimizer_failures = 0
     elapsed = 0.0
@@ -704,24 +756,8 @@ def run_single_simulation(
     history: list[np.ndarray] = [state.copy()] if keep_trajectory else []
 
     while state[STATE_Y] > 0.0 and elapsed < MAX_FLIGHT_TIME:
-        # Delayed, noisy wind-sensor samples. The guidance computer never sees
-        # the plant's hidden true wind state directly.
-        wind_measurement_history.append((
-            elapsed, wind_x + float(rng.normal(0.0, WIND_SENSOR_STD))
-        ))
-        delayed_measurement_time = elapsed - WIND_SENSOR_DELAY
-        while (
-            len(wind_measurement_history) > 1
-            and wind_measurement_history[1][0] <= delayed_measurement_time
-        ):
-            wind_measurement_history.popleft()
-        if (
-            wind_measurement_history
-            and wind_measurement_history[0][0] <= delayed_measurement_time
-        ):
-            wind_estimate = float(wind_measurement_history[0][1])
-        else:
-            wind_estimate = 0.0
+        # Guidance receives only a delayed, noisy and filtered wind estimate.
+        wind_estimate = wind_estimator.observe(elapsed, wind_x, rng)
 
         # Noisy navigation solution available to the guidance computer.
         observed = state.copy()
