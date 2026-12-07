@@ -180,6 +180,28 @@ jobs:
           assert mission["conditional_on_completed_probability_percent"] == 100.0
           assert mission["conditional_on_completed_denominator"] == 1
           assert mission["not_attempted_trials_excluded_from_both_rates"] == 1
+          from types import SimpleNamespace
+
+          fake_result = SimpleNamespace(
+              fuel_remaining=23900.0, initial_x=10.0, initial_y=100.0,
+              initial_vx=1.0, initial_vy=-2.0, landed=True, success=True,
+              landing_x=0.1, landing_vx=0.1, landing_vy=-1.8,
+              landing_theta=1.5707963267948966, flight_time=20.0,
+              wind_estimation_rmse=1.0, wind_estimation_max_abs_error=2.0,
+              final_altitude=0.0, optimizer_failures=0, optimizer_solve_count=1,
+              optimizer_successful_solves=1, optimizer_total_nfev=0,
+              optimizer_total_nit=10, optimizer_total_solver_time_s=0.5,
+              optimizer_status_counts={"optimal": 1}, optimizer_finite_candidates=1,
+              optimizer_fallback_count=0, optimizer_invalid_candidates=0,
+              optimizer_replan_requests=1, optimizer_usable_plans=1,
+              optimizer_failed_replans=0, optimizer_strict_terminal_plans=1,
+              optimizer_relaxed_terminal_plans=0,
+          )
+          row = mc.result_to_row(1, 123, fake_result)
+          assert set(row) == set(mc.CSV_FIELDS), (
+              set(mc.CSV_FIELDS) - set(row), set(row) - set(mc.CSV_FIELDS)
+          )
+
           diagnostics = summary["optimizer_diagnostics"]
           assert diagnostics["replan_requests"] == 1
           assert diagnostics["usable_replans"] == 1
