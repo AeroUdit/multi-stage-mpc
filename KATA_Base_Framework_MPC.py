@@ -730,11 +730,6 @@ def run_single_simulation(
         if not ignited:
             throttle_command = 0.0
             tilt_command = coast_guidance(observed)
-        elif observed[STATE_Y] <= TERMINAL_CONTROL_ALTITUDE:
-            throttle_command, tilt_command = terminal_landing_controller(
-                observed, wind_estimate
-            )
-            fallback_active = False
         elif elapsed + 1e-9 >= next_mpc_update:
             requested_update_interval = mpc_update_interval_for_altitude(
                 observed[STATE_Y]
