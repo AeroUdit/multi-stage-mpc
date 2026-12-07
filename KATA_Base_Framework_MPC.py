@@ -126,6 +126,11 @@ class SimulationResult:
     optimizer_finite_candidates: int
     optimizer_fallback_count: int
     optimizer_invalid_candidates: int
+    optimizer_replan_requests: int
+    optimizer_usable_plans: int
+    optimizer_failed_replans: int
+    optimizer_strict_terminal_plans: int
+    optimizer_relaxed_terminal_plans: int
     wind_estimation_rmse: float
     wind_estimation_max_abs_error: float
     trajectory: Optional[np.ndarray] = None
@@ -753,6 +758,7 @@ def run_single_simulation(
                 )
                 controller.invalid_candidate_count += 1
                 controller.fallback_count += 1
+                controller.failed_replan_count += 1
                 controller.last_success = False
             fallback_active = not controller.last_success
             if fallback_active:
@@ -844,6 +850,11 @@ def run_single_simulation(
         optimizer_finite_candidates=controller.finite_candidate_count,
         optimizer_fallback_count=controller.fallback_count,
         optimizer_invalid_candidates=controller.invalid_candidate_count,
+        optimizer_replan_requests=controller.replan_requests,
+        optimizer_usable_plans=controller.usable_plan_count,
+        optimizer_failed_replans=controller.failed_replan_count,
+        optimizer_strict_terminal_plans=controller.strict_terminal_plan_count,
+        optimizer_relaxed_terminal_plans=controller.relaxed_terminal_plan_count,
         wind_estimation_rmse=(
             math.sqrt(wind_error_sq_sum / wind_error_samples)
             if wind_error_samples else 0.0
