@@ -36,7 +36,9 @@ import KATA_Base_Framework_MPC as kata
 
 
 CSV_FIELDS = [
-    "trial", "trial_seed", "status", "landed", "success",
+    "trial", "trial_seed", "status",
+    "initial_x_m", "initial_altitude_m", "initial_vx_m_s", "initial_vy_m_s",
+    "landed", "success",
     "landing_x_m", "absolute_landing_offset_m",
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
@@ -78,6 +80,10 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "trial": trial,
         "trial_seed": seed,
         "status": "completed",
+        "initial_x_m": float(result.initial_x),
+        "initial_altitude_m": float(result.initial_y),
+        "initial_vx_m_s": float(result.initial_vx),
+        "initial_vy_m_s": float(result.initial_vy),
         "landed": int(bool(result.landed)),
         "success": int(bool(result.success)),
         "landing_x_m": float(result.landing_x),
@@ -159,6 +165,16 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "prediction_horizon_s": kata.PREDICTION_STEPS * kata.PREDICTION_DT,
             "prediction_steps": kata.PREDICTION_STEPS,
             "control_blocks": kata.MPC_CONTROL_COUNT,
+        },
+        "guidance_configuration": {
+            "terminal_control_altitude_m": kata.TERMINAL_CONTROL_ALTITUDE,
+            "target_touchdown_speed_m_s": kata.TARGET_TOUCHDOWN_SPEED,
+            "maximum_reference_descent_speed_m_s": kata.MAX_REFERENCE_DESCENT_SPEED,
+            "braking_safety_fraction": kata.BRAKING_SAFETY_FRACTION,
+            "terminal_vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
+            "fuel_burn_cost_weight": kata.FUEL_BURN_COST_WEIGHT,
+            "fuel_reserve_cost_weight": kata.FUEL_RESERVE_COST_WEIGHT,
+            "reserve_is_soft_target": True,
         },
         "optimizer_configuration": {
             "method": "L-BFGS-B",
@@ -565,11 +581,20 @@ def run_experiment(args: argparse.Namespace) -> int:
 
     rows: list[dict[str, Any]] = []
     trajectories: list[np.ndarray] = []
+    trajectory_dir = Path(args.trajectory_dir) if args.save_trajectories else None
+    if trajectory_dir is not None:
+        trajectory_dir.mkdir(parents=True, exist_ok=True)
+    trial_numbers = (
+        args.trial_indices_list
+        if args.trial_indices_list is not None
+        else list(range(1, args.runs + 1))
+    )
+    requested_trials = len(trial_numbers)
     start = time.perf_counter()
     interrupted = False
 
     print("KATA-MPC Monte Carlo validation")
-    print(f"Trials requested: {args.runs}; base seed: {args.seed}")
+    print(f"Trials requested: {requested_trials}; base seed: {args.seed}")
     print("Entry state: x=4000±50 m, y=25000±50 m, vx=-140±2 m/s, vy=-90±2 m/s")
     print(
         f"Disturbances: wind std={kata.WIND_STD:g} m/s, "
@@ -588,15 +613,26 @@ def run_experiment(args: argparse.Namespace) -> int:
         writer.writeheader()
         handle.flush()
         try:
-            for index in range(args.runs):
-                trial = index + 1
-                seed = trial_seed_for(args.seed, index)
+            for trial in trial_numbers:
+                seed = trial_seed_for(args.seed, trial - 1)
                 rng = np.random.default_rng(seed)
                 trial_start = time.perf_counter()
                 try:
                     result = kata.run_single_simulation(rng, keep_trajectory=True)
                     if result.trajectory is not None:
                         trajectories.append(result.trajectory)
+                        if trajectory_dir is not None:
+                            trajectory_path = trajectory_dir / f"trial_{trial:04d}.npz"
+                            np.savez_compressed(
+                                trajectory_path,
+                                time_s=np.linspace(
+                                    0.0, result.flight_time, result.trajectory.shape[0]
+                                ),
+                                state=result.trajectory,
+                                state_columns=np.array(
+                                    ["x_m", "altitude_m", "vx_m_s", "vy_m_s", "mass_kg", "theta_rad"]
+                                ),
+                            )
                     row = result_to_row(trial, seed, result)
                     outcome = (
                         "SUCCESS" if result.success else
@@ -628,8 +664,18 @@ def run_experiment(args: argparse.Namespace) -> int:
             print("\nInterrupted; completed trial rows have been retained.", file=sys.stderr)
 
     elapsed = time.perf_counter() - start
-    summary = build_summary(rows, args.seed, args.runs, elapsed)
+    summary = build_summary(rows, args.seed, requested_trials, elapsed)
     summary["execution"]["interrupted"] = interrupted
+    summary["execution"]["trial_indices"] = trial_numbers
+    summary["trajectory_logging"] = {
+        "enabled": trajectory_dir is not None,
+        "directory": str(trajectory_dir) if trajectory_dir is not None else None,
+        "files_written": (
+            len(list(trajectory_dir.glob("trial_*.npz")))
+            if trajectory_dir is not None else 0
+        ),
+        "state_columns": ["x_m", "altitude_m", "vx_m_s", "vy_m_s", "mass_kg", "theta_rad"],
+    }
     average_figure_path = Path(args.average_figure)
     try:
         save_average_trajectory_plot(trajectories, rows, summary, average_figure_path)
@@ -704,9 +750,35 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--plot", action="store_true", help="Save histograms as a PNG.")
     parser.add_argument("--figure", default="results/kata_mpc_monte_carlo.png", help="Histogram PNG path.")
     parser.add_argument("--average-figure", default="results/kata_mpc_average_trajectory.png", help="Ensemble-average trajectory and telemetry PNG path.")
+    parser.add_argument(
+        "--trial-indices",
+        help="Optional comma-separated 1-based trial indices to replay with their original derived seeds.",
+    )
+    parser.add_argument(
+        "--save-trajectories",
+        action="store_true",
+        help="Save each completed trial's full state history as a compressed NPZ file.",
+    )
+    parser.add_argument(
+        "--trajectory-dir",
+        default="results/trajectories",
+        help="Directory for per-trial NPZ files when --save-trajectories is enabled.",
+    )
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.trial_indices:
+        try:
+            trial_indices = [int(item.strip()) for item in args.trial_indices.split(",")]
+        except ValueError:
+            parser.error("--trial-indices must be a comma-separated list of positive integers")
+        if not trial_indices or any(index < 1 for index in trial_indices):
+            parser.error("--trial-indices must contain positive 1-based indices")
+        if len(set(trial_indices)) != len(trial_indices):
+            parser.error("--trial-indices must not contain duplicates")
+        args.trial_indices_list = trial_indices
+    else:
+        args.trial_indices_list = None
     return args
 
 
