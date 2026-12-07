@@ -77,24 +77,66 @@ class GfoldPoweredDescentMPC:
         return angles
 
     def _initial_reference(
-        self, state: np.ndarray, tf: float, wind_estimate: float
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        self,
+        state: np.ndarray,
+        tf: float,
+        previous_solution: GfoldSolution | None = None,
+        shift_time_s: float = 0.0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         n = self.NODES
-        times = np.linspace(0.0, tf, n + 1)
+        new_times = np.linspace(0.0, tf, n + 1)
         r = np.zeros((2, n + 1), dtype=float)
         v = np.zeros((2, n + 1), dtype=float)
-        mass = np.linspace(float(state[kata.STATE_M]),
-                           max(kata.DRY_MASS + kata.RESERVE_FUEL_START,
-                               float(state[kata.STATE_M]) - 0.25 * kata.MAIN_FUEL_START),
-                           n + 1)
-        # A smooth initial guess. It is only used to linearise aerodynamic
-        # acceleration; the SOCP determines the actual trajectory and thrust.
-        r[0] = np.linspace(float(state[kata.STATE_X]), 0.0, n + 1)
-        r[1] = np.linspace(float(state[kata.STATE_Y]), 0.0, n + 1)
-        v[0] = np.linspace(float(state[kata.STATE_VX]), 0.0, n + 1)
-        v[1] = np.linspace(float(state[kata.STATE_VY]), 0.0, n + 1)
-        theta = np.full(n + 1, float(state[kata.STATE_THETA]))
-        return r, v, np.column_stack([mass, theta])
+        mass_theta = np.zeros((n + 1, 2), dtype=float)
+        u_reference = np.zeros((2, n), dtype=float)
+
+        if previous_solution is not None:
+            # Resample the prior plan at shifted physical times. This is a
+            # time-aligned warm start even when the MPC update period differs
+            # from the old grid interval.
+            old_tf = max(previous_solution.flight_time_s, 1e-6)
+            old_times = np.linspace(0.0, old_tf, n + 1)
+            query_times = np.minimum(
+                old_tf, max(0.0, shift_time_s) + new_times
+            )
+            old_states = previous_solution.predicted_states
+            for out, column in (
+                (r[0], 0), (r[1], 1), (v[0], 2), (v[1], 3),
+                (mass_theta[:, 0], 4), (mass_theta[:, 1], 5),
+            ):
+                out[:] = np.interp(query_times, old_times, old_states[:, column])
+            old_control_times = np.linspace(0.0, old_tf, n, endpoint=False)
+            new_control_times = np.minimum(
+                old_tf, max(0.0, shift_time_s) + new_times[:-1]
+            )
+            for axis in range(2):
+                u_reference[axis] = np.interp(
+                    new_control_times, old_control_times,
+                    previous_solution.thrust_acceleration[axis]
+                )
+            r[:, 0] = state[[kata.STATE_X, kata.STATE_Y]]
+            v[:, 0] = state[[kata.STATE_VX, kata.STATE_VY]]
+            mass_theta[0, 0] = float(state[kata.STATE_M])
+            mass_theta[0, 1] = float(state[kata.STATE_THETA])
+        else:
+            mass = np.linspace(
+                float(state[kata.STATE_M]),
+                max(kata.DRY_MASS + kata.RESERVE_FUEL_START,
+                    float(state[kata.STATE_M]) - 0.25 * kata.MAIN_FUEL_START),
+                n + 1,
+            )
+            r[0] = np.linspace(float(state[kata.STATE_X]), 0.0, n + 1)
+            r[1] = np.linspace(float(state[kata.STATE_Y]), 0.0, n + 1)
+            v[0] = np.linspace(float(state[kata.STATE_VX]), 0.0, n + 1)
+            v[1] = np.linspace(float(state[kata.STATE_VY]), 0.0, n + 1)
+            mass_theta[:, 0] = mass
+            mass_theta[:, 1] = float(state[kata.STATE_THETA])
+            u_reference[1, :] = 1.0
+
+        for k in range(n):
+            if float(np.linalg.norm(u_reference[:, k])) < 1e-3:
+                u_reference[:, k] = np.array([0.0, 1.0])
+        return r, v, mass_theta, u_reference
 
     def _aerodynamic_acceleration(
         self,
@@ -125,14 +167,16 @@ class GfoldPoweredDescentMPC:
         state: np.ndarray,
         tf: float,
         wind_estimate: float,
+        previous_solution: GfoldSolution | None = None,
+        shift_time_s: float = 0.0,
     ) -> tuple[GfoldSolution | None, str, int]:
         n = self.NODES
         dt = float(tf) / n
         if not math.isfinite(dt) or dt <= 0.0:
             return None, "invalid_time_grid", 0
 
-        r_ref, v_ref, mass_theta_ref = self._initial_reference(
-            state, tf, wind_estimate
+        r_ref, v_ref, mass_theta_ref, u_reference = self._initial_reference(
+            state, tf, previous_solution, shift_time_s
         )
         max_accel = min(
             kata.F_MAX / max(float(state[kata.STATE_M]), kata.DRY_MASS),
@@ -155,8 +199,8 @@ class GfoldPoweredDescentMPC:
         glideslope_tan = math.tan(math.radians(self.GLIDESLOPE_DEG))
         max_slew = kata.MAX_GIMBAL_RATE * dt
 
-        u_reference = np.zeros((2, n), dtype=float)
-        u_reference[1, :] = max(1.0, min(0.65 * max_accel, max_accel))
+        if np.max(np.linalg.norm(u_reference, axis=0)) < 1e-3:
+            u_reference[1, :] = max(1.0, min(0.65 * max_accel, max_accel))
         previous_objective = math.inf
         total_iterations = 0
         latest: GfoldSolution | None = None
@@ -303,8 +347,7 @@ class GfoldPoweredDescentMPC:
                 flight_time_s=float(tf),
                 predicted_states=np.vstack([
                     rv[0], rv[1], vv[0], vv[1], np.exp(zv),
-                    np.r_[current_tilt, angles]
-                    if False else np.full(n + 1, current_tilt)
+                    math.pi / 2.0 - np.r_[current_tilt, angles]
                 ]).T,
                 thrust_acceleration=uv.copy(),
                 thrust_slack=sv.copy(),
@@ -365,10 +408,11 @@ class GfoldPoweredDescentMPC:
             return kata.backup_landing_controller(state, wind_estimate=0.0)
 
         elapsed_time_s = max(0.0, float(elapsed_time_s))
+        shift_time_s = 0.0
         if self.last_solve_elapsed_s is not None:
-            delta = max(0.0, elapsed_time_s - self.last_solve_elapsed_s)
+            shift_time_s = max(0.0, elapsed_time_s - self.last_solve_elapsed_s)
             if self.plan_time_remaining_s is not None:
-                self.plan_time_remaining_s = max(0.5, self.plan_time_remaining_s - delta)
+                self.plan_time_remaining_s = max(0.5, self.plan_time_remaining_s - shift_time_s)
 
         if self.plan_time_remaining_s is None:
             ballistic = kata.estimate_ballistic_time_to_go(
@@ -396,7 +440,9 @@ class GfoldPoweredDescentMPC:
         iterations = 0
         for tf in candidates:
             candidate, status, niter = self._solve_fixed_time(
-                state, tf, wind_estimate=0.0
+                state, tf, wind_estimate=0.0,
+                previous_solution=self.previous_solution,
+                shift_time_s=shift_time_s,
             )
             iterations += niter
             last_status = status
