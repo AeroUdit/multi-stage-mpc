@@ -211,16 +211,27 @@ jobs:
               {"status": "completed", "flight_time_s": 202.0, "landing_x_m": -0.1, "final_altitude_m": 0.0},
           ]
           summary = {
+              "execution": {"completed_trials": 2},
               "mission_success": {
-                  "completed_trials_denominator": 2,
+                  "attempted_trials_denominator": 2,
+                  "conditional_on_completed_denominator": 2,
                   "successful_trials": 2,
                   "probability_percent": 100.0,
                   "wilson_95_percent_confidence_interval_percent": [34.2, 100.0],
               },
               "optimizer_diagnostics": {
-                  "total_nonconvergence_flags": 2,
-                  "trials_with_one_or_more_flags": 2,
-                  "mean_flags_per_completed_trial": 1.0,
+                  "total_guidance_plan_attempts": 4,
+                  "successful_guidance_plans": 4,
+                  "guidance_plan_success_rate_percent": 100.0,
+                  "total_conic_solver_calls": 8,
+                  "optimal_conic_solver_calls": 8,
+                  "failed_conic_solver_calls": 0,
+                  "conic_solver_status_counts": {"optimal": 8},
+                  "fallback_calls": 0,
+                  "termination_message_counts": {"optimal": 4},
+                  "total_nonconvergence_flags": 0,
+                  "trials_with_one_or_more_flags": 0,
+                  "mean_flags_per_completed_trial": 0.0,
               },
               "performance_metrics": {
                   "absolute_landing_offset_m": {"mean": 0.1},
