@@ -138,17 +138,18 @@ class GfoldInspiredMPC:
             if not np.all(np.isfinite(required)):
                 required = np.array([0.0, mass * k.G], dtype=float)
 
-            magnitude = float(np.linalg.norm(required))
-            if magnitude < 1_000.0:
-                required = np.array([0.0, 1_000.0], dtype=float)
-                magnitude = 1_000.0
-
-            phi = math.atan2(float(required[0]), max(1e-6, float(required[1])))
-            phi = float(np.clip(phi, -k.MAX_TILT, k.MAX_TILT))
-            magnitude = float(np.clip(
-                magnitude, 1_000.0, k.F_MAX * 0.90
+            # Project the required acceleration vector onto the feasible
+            # upward-pointing thrust cone. A negative vertical requirement
+            # must produce zero thrust, not an artificial upward command.
+            phi = float(np.clip(
+                math.atan2(float(required[0]), float(required[1])),
+                -k.MAX_TILT,
+                k.MAX_TILT,
             ))
-            thrusts[:, j] = magnitude * np.array([math.sin(phi), math.cos(phi)])
+            direction = np.array([math.sin(phi), math.cos(phi)], dtype=float)
+            magnitude = max(0.0, float(np.dot(required, direction)))
+            magnitude = float(np.clip(magnitude, 0.0, k.F_MAX * 0.90))
+            thrusts[:, j] = magnitude * direction
             phi_ref[j] = phi
 
         return {
@@ -515,6 +516,34 @@ class GfoldInspiredMPC:
                 # limits. Select the one with the greatest final mass.
                 candidates.append((tf, plan))
 
+        # If the initial time-of-flight bracket is infeasible, widen it before
+        # relaxing terminal accuracy. This is preferable to declaring the
+        # original bracket's failure a vehicle-level infeasibility.
+        if not candidates:
+            t_go = k.estimate_ballistic_time_to_go(
+                float(state[k.STATE_Y]), float(state[k.STATE_VY])
+            )
+            remaining_budget = max(2.0, k.MAX_FLIGHT_TIME - elapsed)
+            for multiplier in (2.4, 3.0):
+                tf_extra = float(np.clip(
+                    multiplier * t_go, 2.0, remaining_budget
+                ))
+                if any(abs(tf_extra - value) < 1e-5 for value in time_candidates):
+                    continue
+                self.n = max(
+                    self.minimum_horizon_steps,
+                    int(math.ceil(tf_extra / self.requested_update_interval_s)),
+                )
+                reference = self._shifted_reference(
+                    state, tf_extra, elapsed, wind_estimate
+                )
+                plan = self._solve_convex(
+                    state, wind_estimate, tf_extra, reference, soft_terminal=False
+                )
+                time_candidates.append(tf_extra)
+                if plan is not None:
+                    candidates.append((tf_extra, plan))
+
         if candidates:
             tf, selected = max(
                 candidates, key=lambda item: item[1]["final_mass_kg"]
@@ -540,7 +569,7 @@ class GfoldInspiredMPC:
             # G-FOLD's minimum-landing-error idea: preserve the hard vehicle,
             # thrust, mass, and path constraints while softening only the
             # terminal horizontal/velocity conditions.
-            tf = time_candidates[len(time_candidates) // 2]
+            tf = max(time_candidates)
             self.n = max(
                 self.minimum_horizon_steps,
                 int(math.ceil(tf / self.requested_update_interval_s)),
