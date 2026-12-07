@@ -51,7 +51,8 @@ CSV_FIELDS = [
     "wind_estimation_rmse_m_s", "wind_estimation_max_abs_error_m_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
-    "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
+    "optimizer_total_nfev", "optimizer_total_nit", "optimizer_total_solver_time_s",
+    "optimizer_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
     "optimizer_replan_requests", "optimizer_usable_plans",
@@ -115,6 +116,7 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_successful_solves": int(result.optimizer_successful_solves),
         "optimizer_total_nfev": int(result.optimizer_total_nfev),
         "optimizer_total_nit": int(result.optimizer_total_nit),
+        "optimizer_total_solver_time_s": float(result.optimizer_total_solver_time_s),
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
@@ -283,8 +285,10 @@ def build_summary(
     total_relaxed_terminal_plans = sum(
         int(row["optimizer_relaxed_terminal_plans"]) for row in completed
     )
-    total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
+    total_solver_time_s = sum(
+        float(row["optimizer_total_solver_time_s"]) for row in completed
+    )
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
     total_invalid_candidates = sum(
@@ -375,8 +379,16 @@ def build_summary(
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
-            "total_function_evaluations": int(total_nfev),
+            "total_function_evaluations": None,
+            "function_evaluation_count_available": False,
             "total_optimizer_iterations": int(total_nit),
+            "total_solver_time_s": float(total_solver_time_s),
+            "mean_solver_time_per_subproblem_s": (
+                total_solver_time_s / total_solver_calls if total_solver_calls else None
+            ),
+            "mean_solver_time_per_replan_s": (
+                total_solver_time_s / total_replan_requests if total_replan_requests else None
+            ),
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
