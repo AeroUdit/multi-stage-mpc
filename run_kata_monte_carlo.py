@@ -124,12 +124,6 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_failed_replans": int(result.optimizer_failed_replans),
         "optimizer_strict_terminal_plans": int(result.optimizer_strict_terminal_plans),
         "optimizer_relaxed_terminal_plans": int(result.optimizer_relaxed_terminal_plans),
-        "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
-        "optimizer_replan_requests": int(result.optimizer_replan_requests),
-        "optimizer_usable_plans": int(result.optimizer_usable_plans),
-        "optimizer_failed_replans": int(result.optimizer_failed_replans),
-        "optimizer_strict_terminal_plans": int(result.optimizer_strict_terminal_plans),
-        "optimizer_relaxed_terminal_plans": int(result.optimizer_relaxed_terminal_plans),
         "error_type": "",
         "error_message": "",
     }
