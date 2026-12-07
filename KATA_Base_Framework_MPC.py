@@ -699,14 +699,18 @@ def run_single_simulation(
             # disturbance and is never passed into the guidance law.
             throttle_command, tilt_command = terminal_landing_controller(observed, 0.0)
         elif elapsed + 1e-9 >= next_mpc_update:
+            guidance_hold_time = mpc_update_interval_for_altitude(
+                observed[STATE_Y]
+            )
             throttle_command, tilt_command = controller.solve(
-                observed, wind_estimate=0.0, elapsed_time_s=elapsed
+                observed,
+                wind_estimate=0.0,
+                elapsed_time_s=elapsed,
+                control_hold_time_s=guidance_hold_time,
             )
             if not controller.last_success:
                 optimizer_failures += 1
-            next_mpc_update = elapsed + mpc_update_interval_for_altitude(
-                observed[STATE_Y]
-            )
+            next_mpc_update = elapsed + guidance_hold_time
 
         wind_x = update_wind(wind_x, SIMULATION_DT, rng)
         previous_state = state.copy()
