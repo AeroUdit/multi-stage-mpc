@@ -49,7 +49,7 @@ jobs:
           assert abs(descent_speeds[0] - kata.TARGET_TOUCHDOWN_SPEED) < 1e-9
           assert all(a <= b + 1e-9 for a, b in zip(descent_speeds, descent_speeds[1:]))
           assert max(descent_speeds) <= kata.MAX_REFERENCE_DESCENT_SPEED
-          assert kata.TERMINAL_CONTROL_ALTITUDE == 150.0
+          assert kata.TERMINAL_CONTROL_ALTITUDE == 250.0
           assert kata.TERMINAL_VERTICAL_GAIN >= 3.0
           print("MPC solver and thrust-aware descent-guidance smoke tests passed.")
           print("Descent-speed reference:", dict(zip(heights, descent_speeds)))
