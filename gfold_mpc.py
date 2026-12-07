@@ -83,7 +83,7 @@ class GfoldPoweredDescentMPC:
         previous_solution: GfoldSolution | None = None,
         shift_time_s: float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        n = self.NODES
+        n = int(self._active_nodes)
         new_times = np.linspace(0.0, tf, n + 1)
         r = np.zeros((2, n + 1), dtype=float)
         v = np.zeros((2, n + 1), dtype=float)
@@ -105,7 +105,11 @@ class GfoldPoweredDescentMPC:
                 (mass_theta[:, 0], 4), (mass_theta[:, 1], 5),
             ):
                 out[:] = np.interp(query_times, old_times, old_states[:, column])
-            old_control_times = np.linspace(0.0, old_tf, n, endpoint=False)
+            old_control_count = previous_solution.thrust_acceleration.shape[1]
+            old_control_times = (
+                np.arange(old_control_count, dtype=float)
+                * old_tf / max(1, old_control_count)
+            )
             new_control_times = np.minimum(
                 old_tf, max(0.0, shift_time_s) + new_times[:-1]
             )
@@ -146,7 +150,7 @@ class GfoldPoweredDescentMPC:
         u_reference: np.ndarray,
         wind_estimate: float,
     ) -> np.ndarray:
-        n = self.NODES
+        n = int(self._active_nodes)
         accel = np.zeros((2, n), dtype=float)
         for k in range(n):
             mass = max(float(mass_theta[k, 0]), kata.DRY_MASS)
@@ -171,7 +175,9 @@ class GfoldPoweredDescentMPC:
         shift_time_s: float = 0.0,
         control_hold_time_s: float = kata.MPC_UPDATE_INTERVAL,
     ) -> tuple[GfoldSolution | None, str, int]:
-        n = self.NODES
+        hold_time = max(0.2, float(control_hold_time_s))
+        n = min(48, max(6, int(math.ceil(float(tf) / hold_time))))
+        self._active_nodes = n
         dt = float(tf) / n
         if not math.isfinite(dt) or dt <= 0.0:
             return None, "invalid_time_grid", 0
@@ -199,7 +205,6 @@ class GfoldPoweredDescentMPC:
         cos_tilt = math.cos(kata.MAX_TILT)
         glideslope_tan = math.tan(math.radians(self.GLIDESLOPE_DEG))
         max_slew = kata.MAX_GIMBAL_RATE * dt
-        hold_time = max(0.2, float(control_hold_time_s))
         rate_span = kata.MAX_GIMBAL_RATE * hold_time
         positive_target_span = min(kata.MAX_TILT - current_tilt, rate_span)
         negative_target_span = min(kata.MAX_TILT + current_tilt, rate_span)
