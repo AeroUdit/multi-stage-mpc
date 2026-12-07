@@ -22,9 +22,8 @@ class IgnitionTriggerTests(unittest.TestCase):
         full_fuel_threshold = kata.ignition_threshold(state)
         state[kata.STATE_M] = kata.DRY_MASS + 1.0
         near_dry_threshold = kata.ignition_threshold(state)
-        self.assertGreater(near_dry_threshold, full_fuel_threshold)
         self.assertGreater(full_fuel_threshold, 0.0)
-        self.assertGreater(near_dry_threshold, full_fuel_threshold * 5.0)
+        self.assertTrue(math.isinf(near_dry_threshold))
 
 
 class WindEstimatorTests(unittest.TestCase):
