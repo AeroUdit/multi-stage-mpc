@@ -235,12 +235,21 @@ jobs:
                   "mean_flags_per_completed_trial": 0.0,
               },
               "performance_metrics": {
+                  "landing_metric_sample_count": 2,
                   "absolute_landing_offset_m": {"mean": 0.1},
                   "absolute_touchdown_vx_m_s": {"mean": 0.1},
                   "absolute_touchdown_vy_m_s": {"mean": 1.8},
                   "fuel_consumed_kg": {"mean": 22000.0},
                   "fuel_remaining_kg": {"mean": 2000.0},
                   "flight_time_s": {"mean": 201.0},
+              },
+              "terminal_state_metrics": {
+                  "terminal_state_sample_count": 2,
+                  "absolute_terminal_offset_m": {"mean": 0.1},
+                  "terminal_vx_m_s": {"mean": 0.1},
+                  "terminal_vy_m_s": {"mean": -1.8},
+                  "terminal_altitude_m": {"mean": 0.0},
+                  "terminal_tilt_deg": {"mean": 0.0},
               },
           }
           output = Path("/tmp/kata_average_trajectory_smoke.png")
