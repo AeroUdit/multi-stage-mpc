@@ -614,17 +614,41 @@ def allocate_rate_limited_thrust(
     return throttle, commanded_tilt
 
 
+def terminal_attitude_tilt_limit(altitude: float) -> float:
+    """Fade the requested thrust tilt from 35 deg at handover to 5 deg at contact."""
+    fraction = float(np.clip(
+        max(0.0, float(altitude)) / max(TERMINAL_CONTROL_ALTITUDE, 1.0),
+        0.0,
+        1.0,
+    ))
+    touchdown_limit = math.radians(LANDING_TILT_TOL_DEG)
+    return touchdown_limit + (MAX_TILT - touchdown_limit) * fraction
+
+
 def terminal_landing_controller(
     state: np.ndarray,
     wind_estimate: float = 0.0,
     control_period_s: float = SIMULATION_DT,
 ) -> tuple[float, float]:
-    """Rate-limited terminal feedback with vertical braking priority."""
+    """Rate-limited terminal feedback with vertical braking and upright fade."""
     x, y, vx, vy, mass, theta = [float(value) for value in state]
-    del theta
     target_vy = target_descent_velocity(y, mass)
     desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
     desired_ax = terminal_lateral_acceleration(x, vx)
+
+    # Fade lateral thrust demand with altitude so the body has time to return
+    # toward vertical before contact. Account for aero before setting this cap;
+    # the allocator below will apply the same aero compensation.
+    mass_safe = max(mass, DRY_MASS)
+    aero = get_aero_forces(vx, vy, y, theta, float(wind_estimate))
+    required_vertical = max(0.5, G + desired_ay - float(aero[1]) / mass_safe)
+    required_horizontal = desired_ax - float(aero[0]) / mass_safe
+    lateral_limit = math.tan(terminal_attitude_tilt_limit(y)) * required_vertical
+    required_horizontal = float(np.clip(
+        required_horizontal, -lateral_limit, lateral_limit
+    ))
+    desired_ax = required_horizontal + float(aero[0]) / mass_safe
+
     return allocate_rate_limited_thrust(
         state, desired_ax, desired_ay, wind_estimate, control_period_s
     )
