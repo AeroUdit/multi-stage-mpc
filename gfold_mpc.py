@@ -1,0 +1,431 @@
+"""G-FOLD-inspired, receding-horizon powered-descent guidance.
+
+This is an adaptation for KATA's 2-D point-mass model, not a reproduction of
+flight-qualified G-FOLD. It uses the log-mass transformation, second-order-cone
+thrust relaxation, thrust pointing cone, landing boundary conditions, and a
+fuel-minimising objective. Aerodynamic acceleration is handled by a small
+successive-convexification loop. The physical plant retains its rate-limited
+thrust-axis state; the first command is closed-loop re-planned from measured
+state at every guidance update.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import cvxpy as cp
+import numpy as np
+
+import KATA_Base_Framework_MPC as kata
+
+
+@dataclass
+class GfoldSolution:
+    throttle: float
+    tilt: float
+    flight_time_s: float
+    predicted_states: np.ndarray
+    thrust_acceleration: np.ndarray
+    thrust_slack: np.ndarray
+    solver_iterations: int
+    objective: float
+    terminal_position_error_m: float
+    terminal_velocity_error_m_s: float
+    max_slew_excess_rad: float
+
+
+class GfoldPoweredDescentMPC:
+    """Fuel-optimal SOCP guidance re-solved in receding-horizon fashion."""
+
+    NODES = 36
+    SCVX_ITERATIONS = 3
+    SOLVER_MAX_ITER = 120
+    GLIDESLOPE_DEG = 45.0
+    TERMINAL_POSITION_TOL_M = 0.75
+    TERMINAL_VELOCITY_TOL_M_S = 0.75
+    CONSTRAINT_TOL = 2e-4
+    SLEW_TOL_DEG = 1.5
+
+    def __init__(self) -> None:
+        self.previous_solution: GfoldSolution | None = None
+        self.plan_time_remaining_s: float | None = None
+        self.last_solve_elapsed_s: float | None = None
+        self.solve_count = 0
+        self.successful_solves = 0
+        self.total_nfev = 0
+        self.total_nit = 0
+        self.status_counts: dict[str, int] = {}
+        self.finite_candidate_count = 0
+        self.fallback_count = 0
+        self.invalid_candidate_count = 0
+        self.last_success = False
+        self.last_solution_status = "not_solved"
+        self.last_terminal_position_error_m = math.inf
+        self.last_terminal_velocity_error_m_s = math.inf
+        self.last_slew_excess_rad = math.inf
+
+    @staticmethod
+    def _angle_profile(u: np.ndarray, fallback_angle: float) -> np.ndarray:
+        angles = np.empty(u.shape[1], dtype=float)
+        previous = float(fallback_angle)
+        for k in range(u.shape[1]):
+            if float(np.linalg.norm(u[:, k])) > 1e-3:
+                previous = math.atan2(float(u[0, k]), float(u[1, k]))
+            angles[k] = previous
+        return angles
+
+    def _initial_reference(
+        self, state: np.ndarray, tf: float, wind_estimate: float
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        n = self.NODES
+        times = np.linspace(0.0, tf, n + 1)
+        r = np.zeros((2, n + 1), dtype=float)
+        v = np.zeros((2, n + 1), dtype=float)
+        mass = np.linspace(float(state[kata.STATE_M]),
+                           max(kata.DRY_MASS + kata.RESERVE_FUEL_START,
+                               float(state[kata.STATE_M]) - 0.25 * kata.MAIN_FUEL_START),
+                           n + 1)
+        # A smooth initial guess. It is only used to linearise aerodynamic
+        # acceleration; the SOCP determines the actual trajectory and thrust.
+        r[0] = np.linspace(float(state[kata.STATE_X]), 0.0, n + 1)
+        r[1] = np.linspace(float(state[kata.STATE_Y]), 0.0, n + 1)
+        v[0] = np.linspace(float(state[kata.STATE_VX]), 0.0, n + 1)
+        v[1] = np.linspace(float(state[kata.STATE_VY]), 0.0, n + 1)
+        theta = np.full(n + 1, float(state[kata.STATE_THETA]))
+        return r, v, np.column_stack([mass, theta])
+
+    def _aerodynamic_acceleration(
+        self,
+        r: np.ndarray,
+        v: np.ndarray,
+        mass_theta: np.ndarray,
+        u_reference: np.ndarray,
+        wind_estimate: float,
+    ) -> np.ndarray:
+        n = self.NODES
+        accel = np.zeros((2, n), dtype=float)
+        for k in range(n):
+            mass = max(float(mass_theta[k, 0]), kata.DRY_MASS)
+            if float(np.linalg.norm(u_reference[:, k])) > 1e-3:
+                theta = math.atan2(float(u_reference[1, k]),
+                                   float(u_reference[0, k]))
+            else:
+                theta = float(mass_theta[k, 1])
+            force = kata.get_aero_forces(
+                float(v[0, k]), float(v[1, k]), max(0.0, float(r[1, k])),
+                theta, float(wind_estimate)
+            )
+            accel[:, k] = force / mass
+        return accel
+
+    def _solve_fixed_time(
+        self,
+        state: np.ndarray,
+        tf: float,
+        wind_estimate: float,
+    ) -> tuple[GfoldSolution | None, str, int]:
+        n = self.NODES
+        dt = float(tf) / n
+        if not math.isfinite(dt) or dt <= 0.0:
+            return None, "invalid_time_grid", 0
+
+        r_ref, v_ref, mass_theta_ref = self._initial_reference(
+            state, tf, wind_estimate
+        )
+        max_accel = min(
+            kata.F_MAX / max(float(state[kata.STATE_M]), kata.DRY_MASS),
+            kata.TARGET_MAX_G * kata.G,
+        )
+        if max_accel <= 0.0:
+            return None, "no_available_thrust", 0
+
+        # The SOCP uses the sea-level Isp as a conservative lower bound on
+        # this vehicle's altitude-dependent Isp.
+        alpha = 1.0 / (kata.ISP_SEA * kata.G0)
+        minimum_mass = kata.DRY_MASS + kata.RESERVE_FUEL_START
+        minimum_log_mass = math.log(minimum_mass)
+        current_tilt = float(np.clip(
+            math.pi / 2.0 - float(state[kata.STATE_THETA]),
+            -kata.MAX_TILT, kata.MAX_TILT
+        ))
+        tan_tilt = math.tan(kata.MAX_TILT)
+        cos_tilt = math.cos(kata.MAX_TILT)
+        glideslope_tan = math.tan(math.radians(self.GLIDESLOPE_DEG))
+        max_slew = kata.MAX_GIMBAL_RATE * dt
+
+        u_reference = np.zeros((2, n), dtype=float)
+        u_reference[1, :] = max(1.0, min(0.65 * max_accel, max_accel))
+        previous_objective = math.inf
+        total_iterations = 0
+        latest: GfoldSolution | None = None
+        last_status = "not_solved"
+
+        for scvx_index in range(self.SCVX_ITERATIONS):
+            aero_accel = self._aerodynamic_acceleration(
+                r_ref, v_ref, mass_theta_ref, u_reference, wind_estimate
+            )
+
+            r = cp.Variable((2, n + 1))
+            v = cp.Variable((2, n + 1))
+            u = cp.Variable((2, n))
+            s = cp.Variable(n, nonneg=True)
+            z = cp.Variable(n + 1)
+
+            constraints: list[Any] = [
+                r[:, 0] == np.asarray(
+                    [state[kata.STATE_X], state[kata.STATE_Y]], dtype=float
+                ),
+                v[:, 0] == np.asarray(
+                    [state[kata.STATE_VX], state[kata.STATE_VY]], dtype=float
+                ),
+                z[0] == math.log(max(float(state[kata.STATE_M]), kata.DRY_MASS)),
+                z >= minimum_log_mass,
+                r[1, :] >= 0.0,
+                cp.abs(r[0, :]) <= glideslope_tan * r[1, :],
+            ]
+
+            for k in range(n):
+                acceleration = np.asarray([0.0, -kata.G]) + aero_accel[:, k] + u[:, k]
+                constraints.extend([
+                    v[:, k + 1] == v[:, k] + dt * acceleration,
+                    r[:, k + 1] == (
+                        r[:, k] + dt * v[:, k] + 0.5 * dt * dt * acceleration
+                    ),
+                    z[k + 1] == z[k] - alpha * dt * s[k],
+                    cp.norm(u[:, k], 2) <= s[k],
+                    u[1, k] >= cos_tilt * s[k],
+                    s[k] <= max_accel,
+                ])
+
+            # The first thrust vector is aligned with the currently measured
+            # thrust axis. Later directions obey a locally convexified slew
+            # constraint. Each iteration re-linearises atan2 about the last
+            # candidate; the exact direction changes are checked afterwards.
+            first_ref = u_reference[:, 0]
+            first_norm2 = max(float(np.dot(first_ref, first_ref)), 1e-5)
+            first_angle = math.atan2(float(first_ref[0]), float(first_ref[1]))
+            first_grad = np.asarray([
+                first_ref[1] / first_norm2,
+                -first_ref[0] / first_norm2,
+            ])
+            first_phi = first_angle + first_grad @ (u[:, 0] - first_ref)
+            constraints.append(first_phi == current_tilt)
+
+            phi_expr: list[Any] = [first_phi]
+            for k in range(1, n):
+                ref = u_reference[:, k]
+                norm2 = max(float(np.dot(ref, ref)), 1e-5)
+                angle = math.atan2(float(ref[0]), float(ref[1]))
+                grad = np.asarray([ref[1] / norm2, -ref[0] / norm2])
+                phi = angle + grad @ (u[:, k] - ref)
+                phi_expr.append(phi)
+                constraints.extend([
+                    phi - phi_expr[k - 1] <= max_slew,
+                    phi_expr[k - 1] - phi <= max_slew,
+                ])
+
+            constraints.extend([
+                r[:, n] == np.zeros(2),
+                v[:, n] == np.zeros(2),
+            ])
+
+            # With z = ln(m), z_dot = -s/(Isp*g0). Therefore minimising
+            # integral(s dt) maximises final log-mass in this convex model.
+            problem = cp.Problem(cp.Minimize(cp.sum(s) * dt), constraints)
+            try:
+                problem.solve(
+                    solver=cp.CLARABEL,
+                    max_iter=self.SOLVER_MAX_ITER,
+                    tol_gap_abs=1e-5,
+                    tol_feas=1e-6,
+                    verbose=False,
+                )
+            except Exception as exc:
+                last_status = f"solver_exception:{type(exc).__name__}"
+                self.status_counts[last_status] = self.status_counts.get(last_status, 0) + 1
+                return None, last_status, total_iterations
+
+            last_status = str(problem.status)
+            stats = problem.solver_stats
+            total_iterations += int(getattr(stats, "num_iters", 0) or 0)
+            self.status_counts[last_status] = self.status_counts.get(last_status, 0) + 1
+            if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
+                return None, last_status, total_iterations
+            if any(var.value is None for var in (r, v, u, s, z)):
+                return None, "missing_primal_solution", total_iterations
+
+            rv = np.asarray(r.value, dtype=float)
+            vv = np.asarray(v.value, dtype=float)
+            uv = np.asarray(u.value, dtype=float)
+            sv = np.asarray(s.value, dtype=float).reshape(-1)
+            zv = np.asarray(z.value, dtype=float).reshape(-1)
+            if not all(np.all(np.isfinite(a)) for a in (rv, vv, uv, sv, zv)):
+                return None, "nonfinite_primal_solution", total_iterations
+
+            # Independently verify physical and terminal residuals before
+            # converting the first conic control into an engine command.
+            max_cone_violation = 0.0
+            for k in range(n):
+                max_cone_violation = max(
+                    max_cone_violation,
+                    float(np.linalg.norm(uv[:, k]) - sv[k]),
+                    float(cos_tilt * sv[k] - uv[1, k]),
+                    float(sv[k] - max_accel),
+                    float(-sv[k]),
+                )
+            terminal_position_error = float(np.linalg.norm(rv[:, -1]))
+            terminal_velocity_error = float(np.linalg.norm(vv[:, -1]))
+            angles = self._angle_profile(uv, current_tilt)
+            active = np.linalg.norm(uv, axis=0) > 0.1
+            slew_excess = 0.0
+            for k in range(1, n):
+                if active[k] and active[k - 1]:
+                    slew_excess = max(
+                        slew_excess, abs(float(angles[k] - angles[k - 1])) - max_slew
+                    )
+
+            if (
+                max_cone_violation > self.CONSTRAINT_TOL
+                or terminal_position_error > self.TERMINAL_POSITION_TOL_M
+                or terminal_velocity_error > self.TERMINAL_VELOCITY_TOL_M_S
+                or slew_excess > math.radians(self.SLEW_TOL_DEG)
+                or np.min(zv) < minimum_log_mass - self.CONSTRAINT_TOL
+            ):
+                return None, "independent_residual_check_failed", total_iterations
+
+            # Update the reference for the next aerodynamic and slew
+            # linearisation pass.
+            latest = GfoldSolution(
+                throttle=0.0,
+                tilt=current_tilt,
+                flight_time_s=float(tf),
+                predicted_states=np.vstack([
+                    rv[0], rv[1], vv[0], vv[1], np.exp(zv),
+                    np.r_[current_tilt, angles]
+                    if False else np.full(n + 1, current_tilt)
+                ]).T,
+                thrust_acceleration=uv.copy(),
+                thrust_slack=sv.copy(),
+                solver_iterations=total_iterations,
+                objective=float(problem.value),
+                terminal_position_error_m=terminal_position_error,
+                terminal_velocity_error_m_s=terminal_velocity_error,
+                max_slew_excess_rad=max(0.0, float(slew_excess)),
+            )
+            u_reference = uv.copy()
+            r_ref, v_ref = rv.copy(), vv.copy()
+            mass_theta_ref = np.column_stack([
+                np.exp(zv), np.r_[math.pi / 2.0 - current_tilt,
+                                  np.arctan2(uv[1], uv[0])]
+            ])
+            if math.isfinite(previous_objective) and abs(
+                previous_objective - float(problem.value)
+            ) <= 1e-4 * max(1.0, abs(previous_objective)):
+                break
+            previous_objective = float(problem.value)
+
+        if latest is None:
+            return None, last_status, total_iterations
+
+        # First command is checked against the plant's instantaneous
+        # actuator and thrust limits by the downstream allocator.
+        first_u = latest.thrust_acceleration[:, 0]
+        first_magnitude = float(np.linalg.norm(first_u))
+        desired_tilt = (
+            math.atan2(float(first_u[0]), float(first_u[1]))
+            if first_magnitude > 1e-6 else current_tilt
+        )
+        desired_tilt = float(np.clip(
+            desired_tilt, -kata.MAX_TILT, kata.MAX_TILT
+        ))
+        current_mass = max(float(state[kata.STATE_M]), kata.DRY_MASS)
+        requested_thrust = current_mass * first_magnitude
+        available_thrust = kata.max_available_thrust(
+            current_mass, kata.SIMULATION_DT
+        )
+        throttle = float(np.clip(
+            requested_thrust / max(available_thrust, 1e-9), 0.0, 1.0
+        ))
+        latest.throttle = throttle
+        latest.tilt = desired_tilt
+        return latest, last_status, total_iterations
+
+    def solve(
+        self, observed_state: np.ndarray, wind_estimate: float = 0.0,
+        elapsed_time_s: float = 0.0,
+    ) -> tuple[float, float]:
+        self.solve_count += 1
+        state = np.asarray(observed_state, dtype=float)
+        if state.shape != (6,) or not np.all(np.isfinite(state)):
+            self.last_success = False
+            self.fallback_count += 1
+            self.invalid_candidate_count += 1
+            return kata.backup_landing_controller(state, wind_estimate=0.0)
+
+        elapsed_time_s = max(0.0, float(elapsed_time_s))
+        if self.last_solve_elapsed_s is not None:
+            delta = max(0.0, elapsed_time_s - self.last_solve_elapsed_s)
+            if self.plan_time_remaining_s is not None:
+                self.plan_time_remaining_s = max(0.5, self.plan_time_remaining_s - delta)
+
+        if self.plan_time_remaining_s is None:
+            ballistic = kata.estimate_ballistic_time_to_go(
+                float(state[kata.STATE_Y]), float(state[kata.STATE_VY])
+            )
+            base = max(25.0, 1.6 * ballistic)
+            candidates = [
+                min(kata.MAX_FLIGHT_TIME - elapsed_time_s, base * scale)
+                for scale in (0.95, 1.15, 1.35, 1.55)
+            ]
+        else:
+            remaining_limit = max(1.0, kata.MAX_FLIGHT_TIME - elapsed_time_s)
+            remaining = min(self.plan_time_remaining_s, remaining_limit)
+            candidates = [
+                min(remaining_limit, max(1.0, remaining * scale))
+                for scale in (0.95, 1.0, 1.05)
+            ]
+
+        candidates = sorted({
+            float(value) for value in candidates
+            if math.isfinite(value) and value >= 1.0
+        })
+        best: GfoldSolution | None = None
+        last_status = "no_feasible_duration"
+        iterations = 0
+        for tf in candidates:
+            candidate, status, niter = self._solve_fixed_time(
+                state, tf, wind_estimate=0.0
+            )
+            iterations += niter
+            last_status = status
+            if candidate is not None and (
+                best is None or candidate.objective < best.objective
+            ):
+                best = candidate
+
+        self.total_nit += iterations
+        self.total_nfev = 0  # Interior-point SOCP does not expose SciPy nfev.
+        self.last_solve_elapsed_s = elapsed_time_s
+
+        if best is None:
+            self.last_success = False
+            self.last_solution_status = last_status
+            self.fallback_count += 1
+            self.invalid_candidate_count += 1
+            throttle, tilt = kata.backup_landing_controller(
+                state, wind_estimate=0.0
+            )
+            return float(throttle), float(tilt)
+
+        self.last_success = True
+        self.last_solution_status = "optimal"
+        self.successful_solves += 1
+        self.finite_candidate_count += 1
+        self.plan_time_remaining_s = best.flight_time_s
+        self.previous_solution = best
+        self.last_terminal_position_error_m = best.terminal_position_error_m
+        self.last_terminal_velocity_error_m_s = best.terminal_velocity_error_m_s
+        self.last_slew_excess_rad = best.max_slew_excess_rad
+        return best.throttle, best.tilt
