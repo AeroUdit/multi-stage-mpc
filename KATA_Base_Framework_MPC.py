@@ -127,6 +127,10 @@ class SimulationResult:
     optimizer_finite_candidates: int
     optimizer_fallback_count: int
     optimizer_invalid_candidates: int
+    conic_solver_calls: int
+    conic_solver_optimal_calls: int
+    conic_solver_failure_calls: int
+    conic_solver_status_counts: dict[str, int]
     trajectory: Optional[np.ndarray] = None
 
 
@@ -912,6 +916,10 @@ def run_single_simulation(
         optimizer_finite_candidates=controller.finite_candidate_count,
         optimizer_fallback_count=controller.fallback_count,
         optimizer_invalid_candidates=controller.invalid_candidate_count,
+        conic_solver_calls=controller.conic_solve_count,
+        conic_solver_optimal_calls=controller.conic_optimal_count,
+        conic_solver_failure_calls=controller.conic_failure_count,
+        conic_solver_status_counts=controller.conic_status_counts.copy(),
         trajectory=trajectory_array,
     )
 
