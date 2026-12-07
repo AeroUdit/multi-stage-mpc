@@ -239,7 +239,7 @@ jobs:
           ]
           summary = {
               "mission_success": {
-                  "completed_trials_denominator": 2,
+                  "attempted_trials_denominator": 2,
                   "successful_trials": 2,
                   "probability_percent": 100.0,
                   "wilson_95_percent_confidence_interval_percent": [34.2, 100.0],
@@ -256,6 +256,8 @@ jobs:
                   "fuel_consumed_kg": {"mean": 22000.0},
                   "fuel_remaining_kg": {"mean": 2000.0},
                   "flight_time_s": {"mean": 201.0},
+                  "wind_estimation_rmse_m_s": {"mean": 1.0},
+                  "wind_estimation_max_abs_error_m_s": {"mean": 2.0},
               },
           }
           output = Path("/tmp/kata_average_trajectory_smoke.png")
