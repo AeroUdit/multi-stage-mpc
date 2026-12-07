@@ -163,7 +163,8 @@ jobs:
               "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
               "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
               "fuel_consumed_kg": 100.0, "fuel_remaining_kg": 23900.0,
-              "flight_time_s": 100.0,
+              "flight_time_s": 100.0, "wind_estimation_rmse_m_s": 1.0,
+              "wind_estimation_max_abs_error_m_s": 2.0,
           }
           error = {"status": "simulation_error", "trial": 2, "trial_seed": 2,
                    "error_type": "RuntimeError", "error_message": "test"}
