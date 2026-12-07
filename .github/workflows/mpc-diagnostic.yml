@@ -142,10 +142,12 @@ jobs:
           path: |
             results/ci_kata_mpc_monte_carlo.csv
             results/ci_kata_mpc_monte_carlo_summary.json
+            results/ci_kata_mpc_monte_carlo_summary.json.checkpoint.json
             results/ci_kata_mpc_average_trajectory.png
             results/ci_kata_mpc_trajectories/*.npz
             results/ci_failed_seed_replay.csv
             results/ci_failed_seed_replay_summary.json
+            results/ci_failed_seed_replay_summary.json.checkpoint.json
             results/ci_failed_seed_replay_average.png
             results/ci_failed_seed_trajectories/*.npz
           if-no-files-found: warn

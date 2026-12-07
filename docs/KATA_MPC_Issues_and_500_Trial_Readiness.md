@@ -856,3 +856,13 @@ The prior first-plan warm start was identically zero thrust. For candidate horiz
 The next candidate revision replaces the all-zero initial reference with a quintic Hermite coast-to-brake reference that matches initial position and velocity and the fixed terminal position/velocity. The reference starts with a thrust-free acceleration boundary condition, ends with a gentle terminal acceleration condition, and iterates the aerodynamic acceleration and log-mass profile using the plant's aerodynamic model. It is an initial SCvx reference only; it does not relax the SOCP's physical constraints or landing criteria. The time search is expanded to 2.35, 2.50 and 2.65 times the ballistic estimate and the maximum prediction grid is increased from 36 to 64 intervals.
 
 The revised controller must demonstrate actual SOCP plan acceptance and all 10+6 landing outcomes before being considered for the 500-run study. The earlier 0/10 and 0/6 data remain archived and must not be overwritten or excluded from the research record.
+
+## Appendix M. 500-trial execution and checkpoint integrity
+
+The Monte Carlo driver now supports deterministic trial-level checkpointing. After each trial CSV row is flushed, an atomic JSON sidecar records the exact experiment signature, elapsed cumulative wall time, and recorded trial indices. The signature includes the source commit and tracked working-tree diff hash, Python and package versions, solver/environment metadata, base seed, exact trial-index list, simulation/guidance parameters, and output paths.
+
+Resume mode verifies the checkpoint against the current configuration and checks the CSV schema, trial IDs, derived seeds, status values and duplicate rows. It can recover a CSV row flushed immediately before a process interruption that prevented the sidecar from being updated. It refuses to resume if the checkpoint claims rows missing from the CSV, if completed trajectory files are missing/corrupt, or if the source revision, random seed, configuration, output paths or trial set differs. A simulation exception is retained as a terminal failed trial record; it is not silently retried on resume.
+
+The 500-trial command and matching resume command are documented in the README. They are intentionally marked as blocked until the latest source revision passes the full fixed-seed 10+6 landing gate. A resume is not a mechanism for joining different code revisions; any controller correction requires a new, separately identified experiment.
+
+Checkpoint tests cover matching resume, output-path and source-revision mismatches, wrong trial seeds, duplicate rows, missing checkpoint rows, and the crash window between a flushed CSV row and checkpoint update.

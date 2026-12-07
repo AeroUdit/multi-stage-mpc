@@ -73,6 +73,40 @@ The solver now searches longer candidate times at 2.35, 2.50 and 2.65 times the 
 
 ## Install and run
 
+The 500-trial runner supports deterministic trial-level checkpointing. After each trial CSV row is flushed, an atomic JSON sidecar records the exact experiment signature, cumulative elapsed time, and recorded trial indices. Resume is allowed only when the source revision (including tracked uncommitted changes), software environment, seed, trial indices, solver settings, and output paths exactly match. Each trial has a deterministic derived seed.
+
+**Do not launch the 500-trial command until the latest exact branch commit passes the 10-trial diagnostic and six historical-seed replay. The current decision is NO-GO.**
+
+Once a later commit is explicitly marked GO, use:
+
+```bash
+python run_kata_monte_carlo.py \
+  --runs 500 \
+  --seed 20261206 \
+  --csv results/kata_mpc_500_trials.csv \
+  --summary results/kata_mpc_500_trials_summary.json \
+  --average-figure results/kata_mpc_500_average_trajectory.png \
+  --save-trajectories \
+  --trajectory-dir results/kata_mpc_500_trajectories
+```
+
+To continue that exact run after an interruption, use the same arguments and add `--resume`:
+
+```bash
+python run_kata_monte_carlo.py \
+  --resume \
+  --runs 500 \
+  --seed 20261206 \
+  --csv results/kata_mpc_500_trials.csv \
+  --summary results/kata_mpc_500_trials_summary.json \
+  --average-figure results/kata_mpc_500_average_trajectory.png \
+  --save-trajectories \
+  --trajectory-dir results/kata_mpc_500_trajectories
+```
+
+Do not use `--overwrite` to continue a partial run; it intentionally starts a fresh experiment and replaces its output files. Preserve failed diagnostic artifacts and do not tune controller settings during the 500-trial batch.
+
+
 Use Python 3.12:
 
 \`\`\`bash

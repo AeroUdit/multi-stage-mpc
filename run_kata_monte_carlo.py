@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import platform
@@ -155,14 +156,25 @@ def metric_summary(values: list[float]) -> dict[str, float | None]:
 
 
 def source_revision() -> str | None:
-    """Return the checked-out Git commit when the runner is inside a repository."""
+    """Return the commit plus a hash of tracked source changes, excluding result outputs."""
+    root = Path(__file__).resolve().parent
     try:
-        return subprocess.check_output(
+        head = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parent,
+            cwd=root,
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
+        diff = subprocess.check_output(
+            ["git", "diff", "--binary", "HEAD", "--", ".", ":!results/**"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        if diff:
+            digest = hashlib.sha256(diff.encode("utf-8")).hexdigest()[:16]
+            return f"{head}-dirty-{digest}"
+        return head
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -412,6 +424,126 @@ def build_summary(
             "excluded from both denominators. These are simulation results, not flight validation."
         ),
     }
+
+
+def checkpoint_signature(
+    metadata: dict[str, Any],
+    trial_numbers: list[int],
+    save_trajectories: bool,
+    trajectory_dir: Path | None,
+    csv_path: Path,
+    summary_path: Path,
+    average_figure_path: Path,
+    save_histograms: bool,
+    histogram_path: Path,
+) -> dict[str, Any]:
+    """Fields that must match exactly before a Monte Carlo checkpoint can resume."""
+    return {
+        "experiment": metadata,
+        "trial_indices": list(trial_numbers),
+        "save_trajectories": bool(save_trajectories),
+        "trajectory_dir": str(trajectory_dir) if trajectory_dir is not None else None,
+        "output_paths": {
+            "csv": str(csv_path),
+            "summary": str(summary_path),
+            "average_figure": str(average_figure_path),
+            "histograms_enabled": bool(save_histograms),
+            "histogram_figure": str(histogram_path),
+        },
+    }
+
+
+def write_checkpoint(
+    checkpoint_path: Path,
+    signature: dict[str, Any],
+    elapsed_wall_time_s: float,
+    completed_trial_indices: set[int] | list[int] | tuple[int, ...] = (),
+) -> None:
+    """Atomically persist experiment identity, completed rows and elapsed time."""
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "signature": signature,
+        "elapsed_wall_time_s": max(0.0, float(elapsed_wall_time_s)),
+        "completed_trial_indices": sorted(int(index) for index in completed_trial_indices),
+    }
+    temporary_path = checkpoint_path.with_name(checkpoint_path.name + ".tmp")
+    temporary_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary_path.replace(checkpoint_path)
+
+
+def load_resume_checkpoint(
+    csv_path: Path,
+    checkpoint_path: Path,
+    signature: dict[str, Any],
+    trial_numbers: list[int],
+    base_seed: int,
+) -> tuple[list[dict[str, Any]], set[int], float]:
+    """Load and strictly validate an interrupted run before appending more trials."""
+    payload: dict[str, Any] | None = None
+    if checkpoint_path.exists():
+        try:
+            payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Cannot read Monte Carlo checkpoint {checkpoint_path}: {exc}") from exc
+        if payload.get("signature") != signature:
+            raise ValueError(
+                "Checkpoint settings do not match this run. Refusing to mix source "
+                "revisions, random seeds, solver settings, or trial-index sets."
+            )
+    elif csv_path.exists():
+        raise ValueError(
+            f"Existing CSV {csv_path} has no matching checkpoint. "
+            "Do not resume an unverified results file."
+        )
+
+    elapsed = float(payload.get("elapsed_wall_time_s", 0.0)) if payload else 0.0
+    checkpoint_trials = set(
+        int(index) for index in (payload.get("completed_trial_indices", []) if payload else [])
+    )
+    if not csv_path.exists():
+        if checkpoint_trials:
+            raise ValueError(
+                "Checkpoint says completed trials exist, but the CSV is missing. "
+                "Refusing to restart and lose recorded results."
+            )
+        return [], set(), elapsed
+
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    expected_trials = set(trial_numbers)
+    with csv_path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != CSV_FIELDS:
+            raise ValueError("Existing Monte Carlo CSV has an unexpected column schema.")
+        for row in reader:
+            try:
+                trial = int(row["trial"])
+                seed = int(row["trial_seed"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("Existing Monte Carlo CSV contains an invalid trial identifier.") from exc
+            if trial not in expected_trials:
+                raise ValueError(f"Checkpoint CSV contains unexpected trial index {trial}.")
+            if trial in seen:
+                raise ValueError(f"Checkpoint CSV contains duplicate trial index {trial}.")
+            if seed != trial_seed_for(base_seed, trial - 1):
+                raise ValueError(f"Trial {trial} has a seed inconsistent with base seed {base_seed}.")
+            if row.get("status") not in {"completed", "simulation_error"}:
+                raise ValueError(f"Trial {trial} has an unknown status {row.get('status')!r}.")
+            seen.add(trial)
+            rows.append(row)
+
+    # A crash can occur after the CSV row is flushed but before the checkpoint
+    # is updated. A valid CSV superset is recoverable; a checkpoint superset
+    # means rows are missing and must not be silently discarded.
+    if not checkpoint_trials.issubset(seen):
+        missing = sorted(checkpoint_trials - seen)
+        raise ValueError(f"Checkpoint CSV is missing previously completed trials: {missing}")
+    order = {trial: index for index, trial in enumerate(trial_numbers)}
+    rows.sort(key=lambda row: order[int(row["trial"])])
+    return rows, seen, elapsed
 
 
 def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
@@ -681,11 +813,10 @@ def save_average_trajectory_plot(
 def run_experiment(args: argparse.Namespace) -> int:
     csv_path = Path(args.csv)
     summary_path = Path(args.summary)
+    checkpoint_path = Path(str(summary_path) + ".checkpoint.json")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.parent.mkdir(parents=True, exist_ok=True)
 
-    rows: list[dict[str, Any]] = []
-    trajectories: list[np.ndarray] = []
     trajectory_dir = Path(args.trajectory_dir) if args.save_trajectories else None
     if trajectory_dir is not None:
         trajectory_dir.mkdir(parents=True, exist_ok=True)
@@ -695,11 +826,82 @@ def run_experiment(args: argparse.Namespace) -> int:
         else list(range(1, args.runs + 1))
     )
     requested_trials = len(trial_numbers)
-    start = time.perf_counter()
+    current_metadata = experiment_metadata(args.seed, requested_trials)
+    signature = checkpoint_signature(
+        current_metadata,
+        trial_numbers,
+        args.save_trajectories,
+        trajectory_dir,
+        csv_path,
+        summary_path,
+        Path(args.average_figure),
+        args.plot,
+        Path(args.figure),
+    )
+
+    if args.resume:
+        try:
+            rows, existing_trials, elapsed_before_resume = load_resume_checkpoint(
+                csv_path, checkpoint_path, signature, trial_numbers, args.seed
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        pending_trials = [trial for trial in trial_numbers if trial not in existing_trials]
+        # Reconcile a flushed CSV row if an interruption occurred before the
+        # previous process could update the sidecar checkpoint.
+        write_checkpoint(checkpoint_path, signature, elapsed_before_resume, existing_trials)
+    else:
+        if (
+            (csv_path.exists() or checkpoint_path.exists() or summary_path.exists())
+            and not args.overwrite
+        ):
+            raise SystemExit(
+                f"Experiment output already exists for {csv_path}. Use --resume to continue "
+                "the same checked experiment, or --overwrite to deliberately replace it."
+            )
+        rows = []
+        existing_trials = set()
+        elapsed_before_resume = 0.0
+        pending_trials = list(trial_numbers)
+        write_checkpoint(checkpoint_path, signature, 0.0, existing_trials)
+        if trajectory_dir is not None:
+            for old_trajectory in trajectory_dir.glob("trial_*.npz"):
+                old_trajectory.unlink()
+
+    trials_loaded_from_checkpoint = len(existing_trials)
+    rows_by_trial = {int(row["trial"]): row for row in rows}
+    trajectories: list[np.ndarray] = []
+    if trajectory_dir is not None and args.resume:
+        for trial in trial_numbers:
+            existing_row = rows_by_trial.get(trial)
+            trajectory_path = trajectory_dir / f"trial_{trial:04d}.npz"
+            if (
+                existing_row is not None
+                and existing_row.get("status") == "completed"
+            ):
+                if not trajectory_path.exists():
+                    raise SystemExit(
+                        f"Saved trajectory for completed trial {trial} is missing. "
+                        "Refusing to resume with an incomplete trajectory archive."
+                    )
+                try:
+                    with np.load(trajectory_path) as data:
+                        state_history = np.asarray(data["state"], dtype=float)
+                    if state_history.ndim != 2 or state_history.shape[1] < 6:
+                        raise ValueError("trajectory has an unexpected shape")
+                    trajectories.append(state_history)
+                except (OSError, KeyError, ValueError) as exc:
+                    raise SystemExit(
+                        f"Cannot load saved trajectory for trial {trial}: {exc}"
+                    ) from exc
+
+    run_start = time.perf_counter()
     interrupted = False
 
     print("KATA-MPC Monte Carlo validation")
     print(f"Trials requested: {requested_trials}; base seed: {args.seed}")
+    print(f"Completed checkpoint rows: {len(existing_trials)}; remaining trials: {len(pending_trials)}")
+    print(f"Resume mode: {'yes' if args.resume else 'no'}")
     print("Entry state: x=4000±50 m, y=25000±50 m, vx=-140±2 m/s, vy=-90±2 m/s")
     print(
         f"Disturbances: wind std={kata.WIND_STD:g} m/s, "
@@ -713,13 +915,16 @@ def run_experiment(args: argparse.Namespace) -> int:
     )
     print("Using run_single_simulation() from the existing controller module.\n")
 
-    # Flush after every completed trial so partial experiments remain usable.
-    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+    append_mode = bool(args.resume and csv_path.exists())
+    with csv_path.open(
+        "a" if append_mode else "w", newline="", encoding="utf-8"
+    ) as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
-        writer.writeheader()
-        handle.flush()
+        if not append_mode:
+            writer.writeheader()
+            handle.flush()
         try:
-            for trial in trial_numbers:
+            for trial in pending_trials:
                 seed = trial_seed_for(args.seed, trial - 1)
                 rng = np.random.default_rng(seed)
                 trial_start = time.perf_counter()
@@ -764,16 +969,32 @@ def run_experiment(args: argparse.Namespace) -> int:
                     )
 
                 rows.append(row)
+                rows_by_trial[trial] = row
+                existing_trials.add(trial)
                 writer.writerow(row)
                 handle.flush()
+                cumulative_elapsed = elapsed_before_resume + (
+                    time.perf_counter() - run_start
+                )
+                write_checkpoint(
+                    checkpoint_path, signature, cumulative_elapsed, existing_trials
+                )
         except KeyboardInterrupt:
             interrupted = True
-            print("\nInterrupted; completed trial rows have been retained.", file=sys.stderr)
+            print("\nInterrupted; completed trial rows and checkpoint have been retained.", file=sys.stderr)
 
-    elapsed = time.perf_counter() - start
+    elapsed = elapsed_before_resume + (time.perf_counter() - run_start)
+    write_checkpoint(checkpoint_path, signature, elapsed, existing_trials)
     summary = build_summary(rows, args.seed, requested_trials, elapsed)
     summary["execution"]["interrupted"] = interrupted
+    summary["execution"]["resumed"] = bool(args.resume)
+    summary["execution"]["trials_loaded_from_checkpoint"] = trials_loaded_from_checkpoint
     summary["execution"]["trial_indices"] = trial_numbers
+    summary["checkpoint"] = {
+        "file": str(checkpoint_path),
+        "validated_source_revision": current_metadata.get("source_revision"),
+        "resume_requires_exact_configuration_match": True,
+    }
     summary["trajectory_logging"] = {
         "enabled": trajectory_dir is not None,
         "directory": str(trajectory_dir) if trajectory_dir is not None else None,
@@ -798,9 +1019,12 @@ def run_experiment(args: argparse.Namespace) -> int:
             "error": f"{type(exc).__name__}: {exc}",
         }
         print(f"Could not generate average trajectory plot: {exc}", file=sys.stderr)
-    with summary_path.open("w", encoding="utf-8") as handle:
-        json.dump(summary, handle, indent=2, allow_nan=False)
-        handle.write("\n")
+    summary_tmp = summary_path.with_name(summary_path.name + ".tmp")
+    summary_tmp.write_text(
+        json.dumps(summary, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    summary_tmp.replace(summary_path)
 
     print("\n" + "=" * 66)
     print("KATA-MPC MONTE CARLO SUMMARY")
@@ -847,6 +1071,7 @@ def run_experiment(args: argparse.Namespace) -> int:
     print(f"Backup guidance calls: {summary['optimizer_diagnostics']['fallback_calls']}")
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
+    print(f"Checkpoint: {checkpoint_path.resolve()}")
     if summary.get("average_trajectory_plot", {}).get("error"):
         print(f"Average trajectory plot error: {summary['average_trajectory_plot']['error']}")
     else:
@@ -864,7 +1089,17 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run Monte Carlo trials using KATA_Base_Framework_MPC.py."
     )
-    parser.add_argument("--runs", type=int, default=100, help="Number of trials (default: 100).")
+    parser.add_argument("--runs", type=int, default=100, help="Number of trials (use --runs 500 for the qualified study).")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume an existing run only when the checkpoint, source revision, seed, settings and trial indices match exactly.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Start a fresh run and overwrite the selected CSV/checkpoint outputs.",
+    )
     parser.add_argument("--seed", type=int, default=20261206, help="Base random seed.")
     parser.add_argument("--csv", default="results/kata_mpc_monte_carlo.csv", help="Per-trial CSV path.")
     parser.add_argument("--summary", default="results/kata_mpc_monte_carlo_summary.json", help="Summary JSON path.")
@@ -888,6 +1123,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.resume and args.overwrite:
+        parser.error("--resume and --overwrite cannot be used together")
     if args.trial_indices:
         try:
             trial_indices = [int(item.strip()) for item in args.trial_indices.split(",")]
