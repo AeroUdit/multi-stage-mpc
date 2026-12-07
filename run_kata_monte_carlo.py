@@ -353,10 +353,12 @@ def build_summary(
                 if total_solver_calls else None
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
+            "solver_backend": "CLARABEL via CVXPY",
             "note": (
-                "Solver success, valid candidate availability, fallback use, and mission outcome "
-                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
-                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+                "For the active guidance path, a successful solve means a feasible SOCP plan passed "
+                "the terminal and direction-slew checks. A fallback count means no acceptable plan "
+                "was found and state-based emergency guidance was selected. CLARABEL iterations are "
+                "reported; function-evaluation counts are not provided by this conic-solver interface."
             ),
         },
         "simulation_errors": [
