@@ -1,0 +1,541 @@
+"""G-FOLD-inspired 2-D successive-convexification powered-descent MPC.
+
+The translational subproblem uses log mass z = ln(m), thrust acceleration
+u = T/m, and an epigraph gamma >= ||u||_2. Minimising integral(gamma) is
+equivalent to maximising terminal log mass when the epigraph is tight.
+Thrust, pointing, dry-mass, and local attitude-slew constraints are represented
+as convex constraints. Aerodynamic acceleration is frozen along a reference
+trajectory and updated in successive-convexification iterations.
+
+This is a research simulator implementation, not NASA/JPL G-FOLD source code.
+It does not inherit the original algorithm's global-optimality proof because
+the plant includes additional approximations, a rate-limited attitude state,
+and sequentially updated aerodynamic terms.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import cvxpy as cp
+import numpy as np
+
+import KATA_Base_Framework_MPC as kata
+
+
+SOCP_INTERVAL_TARGET_S = 1.6
+SOCP_MAX_INTERVALS = 36
+SOCP_MIN_INTERVALS = 8
+SCVX_ITERATIONS = 3
+SCVX_SLEW_TOL_RAD = math.radians(0.75)
+SCVX_MAX_SOLVER_ITERATIONS = 150
+TERMINAL_VELOCITY_TARGET = -kata.TARGET_TOUCHDOWN_SPEED
+TERMINAL_POSITION_TOL_M = 0.03
+TERMINAL_VELOCITY_TOL_M_S = 0.03
+
+
+def _angle_difference(a: float, b: float) -> float:
+    """Smallest signed angular difference a-b."""
+    return math.atan2(math.sin(a - b), math.cos(a - b))
+
+
+def _control_tilt(u: np.ndarray, fallback: float) -> float:
+    """Thrust-vector angle measured from the local vertical."""
+    if float(np.linalg.norm(u)) < 1e-5:
+        return fallback
+    return math.atan2(float(u[0]), float(u[1]))
+
+
+def conservative_thrust_acceleration_limit(mass: float) -> float:
+    """Conservative upper bound on T/m over the dry-to-wet mass interval.
+
+    Since exp(-z) is convex, its tangent at the current measured log mass is
+    a global lower bound. The corresponding affine thrust cap therefore
+    never exceeds F_MAX/m for any lower mass. The separate 4.5-g cap is exact.
+    """
+    m = max(float(mass), kata.DRY_MASS)
+    z0 = math.log(m)
+    # At the current mass the tangent equals the physical F_MAX/m cap.
+    return min(kata.TARGET_MAX_G * kata.G, kata.F_MAX / m)
+
+
+class GfoldInspiredMPC:
+    """Fuel-optimal receding-horizon SOCP with sequential aero linearisation."""
+
+    def __init__(self) -> None:
+        self.previous_controls: np.ndarray | None = None
+        self.previous_midpoints: np.ndarray | None = None
+        self.remaining_plan_time_s: float | None = None
+        self.last_solve_time_s: float | None = None
+
+        # Names retained for compatibility with the Monte Carlo result schema.
+        self.last_success = False
+        self.solve_count = 0
+        self.successful_solves = 0
+        self.total_nfev = 0
+        self.total_nit = 0
+        self.status_counts: dict[str, int] = {}
+        self.finite_candidate_count = 0
+        self.fallback_count = 0
+        self.invalid_candidate_count = 0
+
+        self.last_objective = float("nan")
+        self.last_terminal_position_error_m = float("nan")
+        self.last_terminal_velocity_error_m_s = float("nan")
+        self.last_selected_time_of_flight_s = float("nan")
+
+    @staticmethod
+    def _grid(time_of_flight_s: float, control_period_s: float) -> tuple[np.ndarray, np.ndarray]:
+        tf = float(time_of_flight_s)
+        if not math.isfinite(tf) or tf <= 0.25:
+            raise ValueError("Time of flight must be finite and greater than 0.25 s.")
+        n = int(np.clip(math.ceil(tf / SOCP_INTERVAL_TARGET_S), SOCP_MIN_INTERVALS, SOCP_MAX_INTERVALS))
+        first_dt = min(max(0.05, float(control_period_s)), 0.45 * tf)
+        remaining = tf - first_dt
+        if remaining <= 0.0:
+            raise ValueError("Control interval leaves no prediction horizon.")
+        dt = np.full(n, remaining / (n - 1), dtype=float)
+        dt[0] = first_dt
+        midpoints = np.cumsum(dt) - 0.5 * dt
+        return dt, midpoints
+
+    def _warm_start(
+        self, midpoints: np.ndarray, elapsed_since_last_s: float
+    ) -> np.ndarray:
+        n = len(midpoints)
+        if self.previous_controls is None or self.previous_midpoints is None:
+            return np.zeros((2, n), dtype=float)
+        old_t = self.previous_midpoints
+        old_u = self.previous_controls
+        query = np.asarray(midpoints, dtype=float) + max(0.0, elapsed_since_last_s)
+        return np.vstack([
+            np.interp(query, old_t, old_u[0], left=old_u[0, 0], right=old_u[0, -1]),
+            np.interp(query, old_t, old_u[1], left=old_u[1, 0], right=old_u[1, -1]),
+        ])
+
+    @staticmethod
+    def _reference_directions(
+        controls: np.ndarray, current_theta: float
+    ) -> list[np.ndarray]:
+        current = np.array([math.cos(current_theta), math.sin(current_theta)], dtype=float)
+        directions: list[np.ndarray] = []
+        previous = current
+        for k in range(controls.shape[1]):
+            u = controls[:, k]
+            norm = float(np.linalg.norm(u))
+            if norm > 1e-5:
+                previous = u / norm
+            directions.append(previous.copy())
+        return directions
+
+    @staticmethod
+    def _reference_aerodynamics(
+        state0: np.ndarray,
+        controls: np.ndarray,
+        dt: np.ndarray,
+        wind_estimate: float,
+    ) -> np.ndarray:
+        """Freeze aerodynamic acceleration along the current SCvx reference."""
+        n = len(dt)
+        aero_accel = np.zeros((2, n), dtype=float)
+        x, y, vx, vy, mass, theta = [float(value) for value in state0]
+        c = kata.ISP_SEA * kata.G0
+        for k in range(n):
+            y_for_aero = max(0.0, y)
+            u = controls[:, k]
+            if float(np.linalg.norm(u)) > 1e-5:
+                theta_ref = math.atan2(float(u[1]), float(u[0]))
+            else:
+                theta_ref = theta
+            force = kata.get_aero_forces(
+                vx, vy, y_for_aero, theta_ref, float(wind_estimate)
+            )
+            aero_accel[:, k] = force / max(mass, kata.DRY_MASS)
+            acceleration = u + aero_accel[:, k] + np.array([0.0, -kata.G])
+            step = float(dt[k])
+            x_next = x + step * vx + 0.5 * step * step * acceleration[0]
+            y_next = y + step * vy + 0.5 * step * step * acceleration[1]
+            vx_next = vx + step * acceleration[0]
+            vy_next = vy + step * acceleration[1]
+            mass_next = mass * math.exp(
+                -step * float(np.linalg.norm(u)) / c
+            )
+            x, y, vx, vy, mass = x_next, max(0.0, y_next), vx_next, vy_next, max(kata.DRY_MASS, mass_next)
+            theta = theta_ref
+        return aero_accel
+
+    @staticmethod
+    def _build_solve(
+        state0: np.ndarray,
+        dt: np.ndarray,
+        aero_accel: np.ndarray,
+        reference_controls: np.ndarray,
+    ) -> tuple[cp.Problem, dict[str, Any]]:
+        n = len(dt)
+        mass0 = max(float(state0[kata.STATE_M]), kata.DRY_MASS)
+        z0 = math.log(mass0)
+        z_dry = math.log(kata.DRY_MASS)
+        z_reserve = math.log(kata.DRY_MASS + kata.RESERVE_FUEL_START)
+        current_theta = float(state0[kata.STATE_THETA])
+        current_tilt = math.pi / 2.0 - current_theta
+        ref_dirs = GfoldInspiredMPC._reference_directions(reference_controls, current_theta)
+
+        r = cp.Variable((2, n + 1))
+        v = cp.Variable((2, n + 1))
+        z = cp.Variable(n + 1)
+        u = cp.Variable((2, n))
+        gamma = cp.Variable(n, nonneg=True)
+        reserve_shortfall = cp.Variable(nonneg=True)
+
+        constraints: list[Any] = [
+            r[:, 0] == np.asarray(state0[:2], dtype=float),
+            v[:, 0] == np.asarray(state0[2:4], dtype=float),
+            z[0] == z0,
+            z >= z_dry,
+            z <= z0,
+            r[1, :] >= 0.0,
+        ]
+
+        g_vec = np.array([0.0, -kata.G], dtype=float)
+        dt = np.asarray(dt, dtype=float)
+        thrust_slope = kata.F_MAX / mass0
+        fuel_rate_scale = kata.ISP_SEA * kata.G0 / kata.SIMULATION_DT
+        max_tilt = math.tan(kata.MAX_TILT)
+        rate = kata.MAX_GIMBAL_RATE
+
+        for k in range(n):
+            h = float(dt[k])
+            acceleration = u[:, k] + g_vec + np.asarray(aero_accel[:, k], dtype=float)
+            constraints += [
+                r[:, k + 1] == r[:, k] + h * v[:, k] + 0.5 * h * h * acceleration,
+                v[:, k + 1] == v[:, k] + h * acceleration,
+                z[k + 1] == z[k] - h * gamma[k] / (kata.ISP_SEA * kata.G0),
+                cp.norm(u[:, k], 2) <= gamma[k],
+                gamma[k] <= kata.TARGET_MAX_G * kata.G,
+                # Tangent lower bound of exp(-z): conservative physical thrust cap.
+                gamma[k] <= thrust_slope * (1.0 + z0 - z[k]),
+                # Exact discrete fuel-availability cap used by the simulated plant.
+                gamma[k] <= fuel_rate_scale * (1.0 - kata.DRY_MASS * cp.exp(-z[k])),
+                # Two-dimensional thrust cone: upward thrust within +/- MAX_TILT.
+                u[1, k] >= 0.0,
+                u[0, k] <= max_tilt * u[1, k],
+                -u[0, k] <= max_tilt * u[1, k],
+            ]
+
+            if k == 0:
+                centre = np.array([math.cos(current_theta), math.sin(current_theta)])
+                delta = 0.5 * rate * h
+            else:
+                centre = ref_dirs[k - 1]
+                delta = 0.5 * rate * (float(dt[k - 1]) + h)
+            delta = float(np.clip(delta, math.radians(0.25), math.radians(85.0)))
+            perpendicular = np.array([-centre[1], centre[0]])
+            along = centre[0] * u[0, k] + centre[1] * u[1, k]
+            across = perpendicular[0] * u[0, k] + perpendicular[1] * u[1, k]
+            constraints += [
+                along >= 0.0,
+                cp.abs(across) <= math.tan(delta) * along,
+            ]
+
+        # Fixed-time pinpoint terminal boundary conditions (G-FOLD architecture).
+        constraints += [
+            r[:, n] == np.array([0.0, 0.0]),
+            v[:, n] == np.array([0.0, TERMINAL_VELOCITY_TARGET]),
+            reserve_shortfall >= z_reserve - z[n],
+        ]
+
+        impulse_cost = cp.sum(cp.multiply(dt, gamma))
+        smoothness_cost = 0.015 * cp.sum_squares(
+            (u[:, 1:] - u[:, :-1]) / (kata.TARGET_MAX_G * kata.G)
+        )
+        reserve_cost = 3.0 * reserve_shortfall
+        problem = cp.Problem(cp.Minimize(impulse_cost + smoothness_cost + reserve_cost), constraints)
+        variables = {
+            "r": r, "v": v, "z": z, "u": u, "gamma": gamma,
+            "reserve_shortfall": reserve_shortfall,
+        }
+        return problem, variables
+
+    @staticmethod
+    def _slew_is_consistent(
+        controls: np.ndarray,
+        current_theta: float,
+        dt: np.ndarray,
+    ) -> bool:
+        current_tilt = math.pi / 2.0 - current_theta
+        previous_tilt = current_tilt
+        previous_norm = 0.0
+        for k in range(controls.shape[1]):
+            u = controls[:, k]
+            if float(np.linalg.norm(u)) < 1e-4:
+                # A coast segment may rotate toward the next powered segment.
+                continue
+            tilt = _control_tilt(u, previous_tilt)
+            if previous_norm < 1e-4:
+                allowed = 0.5 * kata.MAX_GIMBAL_RATE * float(dt[k])
+            else:
+                allowed = 0.5 * kata.MAX_GIMBAL_RATE * (
+                    float(dt[k - 1]) + float(dt[k])
+                )
+            if abs(_angle_difference(tilt, previous_tilt)) > allowed + SCVX_SLEW_TOL_RAD:
+                return False
+            previous_tilt = tilt
+            previous_norm = float(np.linalg.norm(u))
+        return True
+
+    def _solve_fixed_time(
+        self,
+        state0: np.ndarray,
+        wind_estimate: float,
+        time_of_flight_s: float,
+        control_period_s: float,
+        elapsed_since_last_s: float,
+    ) -> dict[str, Any] | None:
+        dt, midpoints = self._grid(time_of_flight_s, control_period_s)
+        reference_controls = self._warm_start(midpoints, elapsed_since_last_s)
+        last_solution: dict[str, Any] | None = None
+
+        for _ in range(SCVX_ITERATIONS):
+            aero = self._reference_aerodynamics(
+                state0, reference_controls, dt, wind_estimate
+            )
+            problem, variables = self._build_solve(
+                state0, dt, aero, reference_controls
+            )
+            try:
+                variables["u"].value = reference_controls
+                problem.solve(
+                    solver=cp.CLARABEL,
+                    warm_start=True,
+                    max_iter=SCVX_MAX_SOLVER_ITERATIONS,
+                    tol_gap_abs=1e-6,
+                    tol_feas=1e-6,
+                    tol_gap_rel=1e-6,
+                    verbose=False,
+                )
+            except Exception:
+                return None
+
+            status = str(problem.status)
+            if status != cp.OPTIMAL:
+                return None
+            nit = int(getattr(problem.solver_stats, "num_iters", 0) or 0)
+            self.total_nit += nit
+
+            controls = np.asarray(variables["u"].value, dtype=float)
+            gamma = np.asarray(variables["gamma"].value, dtype=float).reshape(-1)
+            z_values = np.asarray(variables["z"].value, dtype=float).reshape(-1)
+            r_values = np.asarray(variables["r"].value, dtype=float)
+            v_values = np.asarray(variables["v"].value, dtype=float)
+            objective = float(problem.value)
+
+            if (
+                controls.shape != (2, len(dt))
+                or not np.all(np.isfinite(controls))
+                or not np.all(np.isfinite(gamma))
+                or not np.all(np.isfinite(z_values))
+                or not np.all(np.isfinite(r_values))
+                or not np.all(np.isfinite(v_values))
+                or not math.isfinite(objective)
+            ):
+                return None
+
+            if np.min(z_values) < math.log(kata.DRY_MASS) - 1e-6:
+                return None
+            if np.max(np.linalg.norm(controls, axis=0) - gamma) > 1e-4:
+                return None
+            if np.min(controls[1, :]) < -1e-5:
+                return None
+            if np.max(np.abs(controls[0, :]) - math.tan(kata.MAX_TILT) * controls[1, :]) > 1e-4:
+                return None
+
+            terminal_position_error = float(np.linalg.norm(r_values[:, -1]))
+            terminal_velocity_error = float(
+                np.linalg.norm(v_values[:, -1] - np.array([0.0, TERMINAL_VELOCITY_TARGET]))
+            )
+            if (
+                terminal_position_error > TERMINAL_POSITION_TOL_M
+                or terminal_velocity_error > TERMINAL_VELOCITY_TOL_M_S
+            ):
+                return None
+
+            last_solution = {
+                "controls": controls,
+                "midpoints": midpoints,
+                "dt": dt,
+                "objective": objective,
+                "z": z_values,
+                "r": r_values,
+                "v": v_values,
+                "terminal_position_error": terminal_position_error,
+                "terminal_velocity_error": terminal_velocity_error,
+                "time_of_flight": float(time_of_flight_s),
+            }
+
+            if self._slew_is_consistent(controls, float(state0[kata.STATE_THETA]), dt):
+                return last_solution
+            reference_controls = controls.copy()
+
+        return last_solution if last_solution is not None and self._slew_is_consistent(
+            last_solution["controls"], float(state0[kata.STATE_THETA]), dt
+        ) else None
+
+    def _allocate_first_command(
+        self,
+        state: np.ndarray,
+        controls: np.ndarray,
+        control_period_s: float,
+    ) -> tuple[float, float]:
+        first = controls[:, 0]
+        if float(np.linalg.norm(first)) < 1e-4 and controls.shape[1] > 1:
+            first_nonzero = next(
+                (controls[:, k] for k in range(1, controls.shape[1])
+                 if float(np.linalg.norm(controls[:, k])) >= 1e-4),
+                first,
+            )
+            desired_average_tilt = _control_tilt(
+                first_nonzero, math.pi / 2.0 - float(state[kata.STATE_THETA])
+            )
+        else:
+            desired_average_tilt = _control_tilt(
+                first, math.pi / 2.0 - float(state[kata.STATE_THETA])
+            )
+
+        theta_now = float(state[kata.STATE_THETA])
+        theta_average = math.pi / 2.0 - desired_average_tilt
+        theta_target = 2.0 * theta_average - theta_now
+        maximum_angle_change = kata.MAX_GIMBAL_RATE * max(
+            kata.SIMULATION_DT, float(control_period_s)
+        )
+        theta_target = float(np.clip(
+            theta_target,
+            theta_now - maximum_angle_change,
+            theta_now + maximum_angle_change,
+        ))
+        theta_target = float(np.clip(
+            theta_target,
+            math.pi / 2.0 - kata.MAX_TILT,
+            math.pi / 2.0 + kata.MAX_TILT,
+        ))
+        tilt_command = math.pi / 2.0 - theta_target
+
+        available_thrust = kata.max_available_thrust(
+            float(state[kata.STATE_M]), kata.SIMULATION_DT
+        )
+        available_acceleration = available_thrust / max(
+            float(state[kata.STATE_M]), kata.DRY_MASS
+        )
+        requested_acceleration = float(np.linalg.norm(first))
+        throttle = float(np.clip(
+            requested_acceleration / max(available_acceleration, 1e-6),
+            0.0,
+            1.0,
+        ))
+        return throttle, float(np.clip(tilt_command, -kata.MAX_TILT, kata.MAX_TILT))
+
+    def solve(
+        self,
+        observed_state: np.ndarray,
+        wind_estimate: float,
+        current_time_s: float,
+        control_period_s: float,
+    ) -> tuple[float, float]:
+        """Plan a fuel-efficient touchdown trajectory and apply its first segment."""
+        self.solve_count += 1
+        state = np.asarray(observed_state, dtype=float)
+        now = float(current_time_s)
+        period = max(kata.SIMULATION_DT, float(control_period_s))
+        elapsed_since_last = (
+            0.0 if self.last_solve_time_s is None
+            else max(0.0, now - self.last_solve_time_s)
+        )
+        self.last_solve_time_s = now
+
+        try:
+            if state.shape != (6,) or not np.all(np.isfinite(state)):
+                raise ValueError("Observed state must be a finite six-element vector.")
+            if state[kata.STATE_M] <= kata.DRY_MASS:
+                raise ValueError("Vehicle has reached dry mass.")
+            ballistic_tgo = kata.estimate_ballistic_time_to_go(
+                float(state[kata.STATE_Y]), float(state[kata.STATE_VY])
+            )
+            remaining = (
+                None if self.remaining_plan_time_s is None
+                else self.remaining_plan_time_s - elapsed_since_last
+            )
+
+            if remaining is not None and remaining > period + 0.25:
+                candidate_times = [remaining]
+            else:
+                candidate_times = [
+                    max(period + 0.5, 0.85 * ballistic_tgo),
+                    max(period + 0.5, ballistic_tgo),
+                    max(period + 0.5, 1.15 * ballistic_tgo),
+                ]
+
+            candidates: list[dict[str, Any]] = []
+            for tf in candidate_times:
+                tf = float(min(kata.MAX_FLIGHT_TIME, tf))
+                solution = self._solve_fixed_time(
+                    state, float(wind_estimate), tf, period, elapsed_since_last
+                )
+                if solution is not None:
+                    candidates.append(solution)
+
+            # If the tracked time-to-go became infeasible after model mismatch,
+            # reinitialise the time search around the current ballistic estimate.
+            if not candidates and remaining is not None:
+                for factor in (0.85, 1.0, 1.15):
+                    tf = float(min(
+                        kata.MAX_FLIGHT_TIME,
+                        max(period + 0.5, factor * ballistic_tgo),
+                    ))
+                    solution = self._solve_fixed_time(
+                        state, float(wind_estimate), tf, period, elapsed_since_last
+                    )
+                    if solution is not None:
+                        candidates.append(solution)
+
+            if not candidates:
+                raise RuntimeError("No feasible fixed-time G-FOLD-inspired SOCP solution.")
+
+            selected = min(candidates, key=lambda item: item["objective"])
+            controls = np.asarray(selected["controls"], dtype=float)
+            command = self._allocate_first_command(state, controls, period)
+
+            # Final command sanity check and plan bookkeeping.
+            if (
+                not all(math.isfinite(value) for value in command)
+                or not 0.0 <= command[0] <= 1.0
+                or abs(command[1]) > kata.MAX_TILT + 1e-9
+            ):
+                raise RuntimeError("SOCP command failed final actuator-bound validation.")
+
+            self.previous_controls = controls.copy()
+            self.previous_midpoints = np.asarray(selected["midpoints"], dtype=float).copy()
+            self.remaining_plan_time_s = float(selected["time_of_flight"])
+            self.last_objective = float(selected["objective"])
+            self.last_terminal_position_error_m = float(selected["terminal_position_error"])
+            self.last_terminal_velocity_error_m_s = float(selected["terminal_velocity_error"])
+            self.last_selected_time_of_flight_s = float(selected["time_of_flight"])
+            self.last_success = True
+            self.successful_solves += 1
+            self.finite_candidate_count += 1
+            self.status_counts["optimal"] = self.status_counts.get("optimal", 0) + 1
+            return command
+
+        except Exception as exc:
+            self.last_success = False
+            self.fallback_count += 1
+            self.invalid_candidate_count += 1
+            message = f"backup-guidance: {type(exc).__name__}: {str(exc)[:120]}"
+            self.status_counts[message] = self.status_counts.get(message, 0) + 1
+            # Never reuse a stale or zero-thrust command after an invalid solve.
+            return kata.emergency_guidance_controller(
+                state if state.shape == (6,) and np.all(np.isfinite(state)) else np.array(
+                    [0.0, 1000.0, 0.0, -10.0, kata.DRY_MASS + 1.0, math.pi / 2.0]
+                ),
+                float(wind_estimate) if math.isfinite(float(wind_estimate)) else 0.0,
+                period,
+            )
