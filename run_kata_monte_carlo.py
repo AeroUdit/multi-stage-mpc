@@ -54,6 +54,9 @@ CSV_FIELDS = [
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
+    "optimizer_replan_requests", "optimizer_usable_plans",
+    "optimizer_failed_replans", "optimizer_strict_terminal_plans",
+    "optimizer_relaxed_terminal_plans",
     "error_type", "error_message",
 ]
 
@@ -116,6 +119,11 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
         "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
+        "optimizer_replan_requests": int(result.optimizer_replan_requests),
+        "optimizer_usable_plans": int(result.optimizer_usable_plans),
+        "optimizer_failed_replans": int(result.optimizer_failed_replans),
+        "optimizer_strict_terminal_plans": int(result.optimizer_strict_terminal_plans),
+        "optimizer_relaxed_terminal_plans": int(result.optimizer_relaxed_terminal_plans),
         "error_type": "",
         "error_message": "",
     }
@@ -259,11 +267,23 @@ def build_summary(
     # Operational success counts simulation exceptions as unsuccessful attempts,
     # while the conditional metric below describes only completed simulations.
     operational_ci = wilson_interval(successes, attempted)
-    solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
+    # Failed replans are flight-level events. Conic subproblem status and
+    # candidate validity are counted separately because one replan can solve
+    # several time-of-flight candidates plus SCP refinements.
+    solver_flags = [int(row["optimizer_failed_replans"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
     total_solver_calls = sum(int(row["optimizer_solve_count"]) for row in completed)
     total_successful_solver_calls = sum(
         int(row["optimizer_successful_solves"]) for row in completed
+    )
+    total_replan_requests = sum(int(row["optimizer_replan_requests"]) for row in completed)
+    total_usable_plans = sum(int(row["optimizer_usable_plans"]) for row in completed)
+    total_failed_replans = sum(int(row["optimizer_failed_replans"]) for row in completed)
+    total_strict_terminal_plans = sum(
+        int(row["optimizer_strict_terminal_plans"]) for row in completed
+    )
+    total_relaxed_terminal_plans = sum(
+        int(row["optimizer_relaxed_terminal_plans"]) for row in completed
     )
     total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
@@ -271,6 +291,12 @@ def build_summary(
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
     total_invalid_candidates = sum(
         int(row["optimizer_invalid_candidates"]) for row in completed
+    )
+    total_nonoptimal_subproblems = max(
+        0, total_solver_calls - total_successful_solver_calls
+    )
+    total_solver_subproblems_accounted = (
+        total_finite_candidates + total_invalid_candidates
     )
     solver_status_counts: dict[str, int] = {}
     for row in completed:
@@ -331,14 +357,23 @@ def build_summary(
             "flight_time_s": metric_summary(values("flight_time_s")),
         },
         "optimizer_diagnostics": {
+            "replan_requests": int(total_replan_requests),
+            "usable_replans": int(total_usable_plans),
+            "failed_replans": int(total_failed_replans),
+            "replan_success_rate_percent": (
+                100.0 * total_usable_plans / total_replan_requests
+                if total_replan_requests else None
+            ),
+            "strict_terminal_plans": int(total_strict_terminal_plans),
+            "relaxed_terminal_plans": int(total_relaxed_terminal_plans),
             "total_solver_calls": int(total_solver_calls),
             "successful_solver_calls": int(total_successful_solver_calls),
-            "solver_calls_with_success_false": int(sum(solver_flags)),
-            "solver_success_rate_percent": (
+            "solver_calls_with_success_false": int(total_nonoptimal_subproblems),
+            "exact_optimal_status_rate_percent": (
                 100.0 * total_successful_solver_calls / total_solver_calls
                 if total_solver_calls else None
             ),
-            "total_nonconvergence_flags": int(sum(solver_flags)),
+            "total_nonconvergence_flags": int(total_failed_replans),
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
@@ -347,19 +382,29 @@ def build_summary(
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
+            "solver_subproblems_accounted": int(total_solver_subproblems_accounted),
+            "solver_subproblem_accounting_gap": int(
+                total_solver_calls - total_solver_subproblems_accounted
+            ),
             "finite_candidate_rate_percent": (
                 100.0 * total_finite_candidates / total_solver_calls
                 if total_solver_calls else None
             ),
-            "fallback_rate_percent": (
-                100.0 * total_fallbacks / total_solver_calls
+            "invalid_candidate_rate_percent": (
+                100.0 * total_invalid_candidates / total_solver_calls
                 if total_solver_calls else None
+            ),
+            "fallback_rate_percent": (
+                100.0 * total_fallbacks / total_replan_requests
+                if total_replan_requests else None
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "note": (
-                "Solver success, valid candidate availability, fallback use, and mission outcome "
-                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
-                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+                "A replan request may evaluate multiple conic subproblems. Replan failure, "
+                "solver status, physical candidate acceptance, and terminal relaxation are "
+                "reported separately. Fallback calls are a subset of failed replans. A relaxed "
+                "terminal plan is usable for continuation but does not mean its predicted landing "
+                "meets the mission acceptance bounds."
             ),
         },
         "simulation_errors": [
