@@ -176,6 +176,11 @@ class GfoldInspiredMPC:
             direction = np.array([math.sin(phi), math.cos(phi)], dtype=float)
             magnitude = max(0.0, float(np.dot(required, direction)))
             magnitude = float(np.clip(magnitude, 0.0, k.F_MAX * 0.90))
+            if magnitude < 1e-6:
+                # A zero-thrust reference has no physically meaningful angle;
+                # keep its linearization point aligned with vertical.
+                phi = 0.0
+                direction = np.array([0.0, 1.0], dtype=float)
             thrusts[:, j] = magnitude * direction
             phi_ref[j] = phi
 
