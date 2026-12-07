@@ -77,7 +77,7 @@ LANDING_VY_TOL = 5.0             # m/s
 
 # Landing guidance: use a thrust-aware braking envelope instead of a slow
 # low-altitude descent schedule that can demand prolonged propellant use.
-TERMINAL_CONTROL_ALTITUDE = 150.0
+TERMINAL_CONTROL_ALTITUDE = 250.0
 TARGET_TOUCHDOWN_SPEED = 1.8
 MAX_REFERENCE_DESCENT_SPEED = 90.0
 BRAKING_SAFETY_FRACTION = 0.45
@@ -519,20 +519,26 @@ def mpc_update_interval_for_altitude(altitude: float) -> float:
     return 1.0
 
 
-def terminal_landing_controller(state: np.ndarray) -> tuple[float, float]:
-    """Low-altitude feedback law for the final 60 m of descent.
+def terminal_landing_controller(
+    state: np.ndarray, wind_estimate: float = 0.0
+) -> tuple[float, float]:
+    """Low-altitude feedback law for the final approach.
 
-    The MPC hands over near the pad because a short finite horizon becomes
-    numerically ill-conditioned at touchdown. This terminal controller tracks
-    the staged descent-rate target while damping horizontal position/velocity.
+    The controller tracks the thrust-aware vertical braking reference,
+    damps lateral position/velocity, and compensates the estimated aerodynamic
+    force so the requested inertial acceleration includes the wind disturbance.
     """
-    x, y, vx, vy, mass, _theta = state
+    x, y, vx, vy, mass, theta = state
     target_vy = target_descent_velocity(y, mass)
     desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
-    desired_ax = -0.20 * x - 0.85 * vx
+    desired_ax = -0.55 * x - 1.00 * vx
 
-    required_vertical_thrust_accel = max(0.5, G + desired_ay)
-    required_horizontal_thrust_accel = desired_ax
+    aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
+    mass_safe = max(mass, 1.0)
+    required_vertical_thrust_accel = max(
+        0.5, G + desired_ay - float(aero[1]) / mass_safe
+    )
+    required_horizontal_thrust_accel = desired_ax - float(aero[0]) / mass_safe
     required_accel = math.hypot(
         required_horizontal_thrust_accel, required_vertical_thrust_accel
     )
@@ -605,7 +611,7 @@ def run_single_simulation(
             throttle_command = 0.0
             tilt_command = coast_guidance(observed)
         elif observed[STATE_Y] <= TERMINAL_CONTROL_ALTITUDE:
-            throttle_command, tilt_command = terminal_landing_controller(observed)
+            throttle_command, tilt_command = terminal_landing_controller(observed, wind_x)
         elif elapsed + 1e-9 >= next_mpc_update:
             throttle_command, tilt_command = controller.solve(observed, wind_x)
             if not controller.last_success:
