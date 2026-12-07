@@ -519,3 +519,43 @@ The aggressive time-to-go terminal law has been removed. The current candidate r
 
 The time-to-go revision is a rejected experiment and must not be used to generate the RSI Monte Carlo dataset. The readiness decision remains **NO-GO** until the current proportional/derivative candidate passes the ten-trial diagnostic and the fixed six-seed regression replay without unexplained failures.
 
+
+## Appendix G. Conservative terminal PD revision and remaining horizontal misses
+
+**Controller revision:** conservative PD lateral controller with wind-force compensation  
+**Validation workflow:** [GitHub Actions run 47803243581](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47803243581)  
+**Source revision:** `140620fb3a875fc8f5d58ea147b3499d88ef5ad5`  
+**Runtime:** Python 3.12.16; NumPy 2.5.5; SciPy 1.18.1; Matplotlib 3.11.2
+
+### G.1 Ten-trial diagnostic
+
+| Metric | Result |
+|---|---:|
+| Completed trials | 10 |
+| Successful landings | 6 / 10 (60.0%) |
+| 95% Wilson interval | 31.27%–83.18% |
+| Simulation errors | 0 |
+| Mean absolute landing offset | 1.865 m |
+| Maximum absolute landing offset | 5.218 m |
+| Mean absolute touchdown horizontal speed | 1.048 m/s |
+| Maximum absolute touchdown horizontal speed | 2.502 m/s |
+| Mean absolute touchdown vertical speed | 1.789 m/s |
+| Maximum absolute touchdown vertical speed | 1.846 m/s |
+| Mean propellant remaining | 8,734.02 kg |
+| Mean flight duration | 124.23 s |
+| Solver success rate | 97.34% |
+| Invalid candidates / fallback calls | 0 / 0 |
+
+All four unsuccessful trials failed only the 2 m horizontal landing-offset criterion. Vertical speed was consistently within the 5 m/s limit and horizontal touchdown speed remained within 3 m/s.
+
+### G.2 Fixed-seed regression replay
+
+Five of the six original vertical-speed failure seeds now passed every mission criterion. Trial 38 remained a horizontal miss with 2.929 m absolute offset. The replay's mean vertical touchdown speed was 1.773 m/s, and mean remaining propellant was 8,575.72 kg. No simulation errors or fallback calls occurred.
+
+### G.3 Interpretation
+
+The revised vertical braking profile prevents the propellant-exhaustion pattern observed in Appendix D. The remaining weakness is lateral position at ground contact. Trajectory samples show that some trials have small horizontal errors around the 250 m handover but then develop several metres of offset during the remaining descent. The terminal PD controller tracks horizontal state, but the remaining terminal interval is short compared with the lateral error and velocity dynamics.
+
+**Readiness decision: NO-GO.** A 60% mission success sample is not suitable as the final RSI Monte Carlo evidence, even though the optimizer success rate is 97.34% and the vertical touchdown performance is strong. The next candidate starts terminal feedback at 1,000 m and caps the descent-speed reference at 45 m/s to provide a longer lateral-control interval. That candidate requires its own ten-trial diagnostic and six-seed replay. Do not use this revision for the final 500-trial dataset.
+
+
