@@ -622,3 +622,72 @@ All six fixed regression cases now pass. Their minimum remaining propellant was 
 This is simulation validation under a narrow, documented entry-state distribution, a 2-D model, and the existing wind/sensor assumptions. It is not a full 6-DoF, engine-cluster, slosh, structural, or flight validation. The nominal reserve remains a soft objective, and no claim should be made that a hard 2,000 kg reserve is guaranteed.
 
 For the replacement data set, use separate output paths and record the source revision and runtime environment from the generated summary. Keep the interrupted 43-trial old-controller dataset as a distinct baseline. Never append new-revision data to the old CSV or quote the mixed results as one Monte Carlo sample.
+
+
+## Appendix I. Independent mathematical, implementation, and literature audit
+
+**Audit date:** 7 December 2026  
+**Audited candidate before audit patches:** v5 controller revision `b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc`  
+**Audit patches:** controller candidate validation `a766fbbd291580a5b38785113025f22155e05b65`; Monte Carlo denominator reporting `b7f7516b43b7e7675d34329b1ac064611a38ab9f`; regression tests `52d89f813de249887d421cdecd201ddabd34e6b4`.
+
+### I.1 Decision
+
+**NO-GO for the 500-trial RSI evidence run at this revision.**
+
+The v5 10-trial diagnostic and six fixed-seed replay remain valid evidence for the exact v5 code, but the independent audit found optimistic information assumptions and unmodelled actuator/terminal constraints that those tests do not exercise. Two reporting/solver-validation defects have been patched, but the patches create a new source revision and the full diagnostic battery must be rerun. More importantly, the wind-information and terminal actuator-allocation issues require a deliberately specified model and closed-loop validation; they must not be patched by choosing arbitrary gains or sensor accuracy values.
+
+### I.2 Mathematical checks
+
+The translational equations implemented in the point-mass model are structurally consistent with `r_dot=v`, `v_dot=(T/m)u + F_aero/m + g`, and `m_dot=-T/(Isp g0)`. The code uses altitude-dependent Isp and a variable mass state. The midpoint integrator is a reasonable second-order numerical method for the implemented smooth portions of the model.
+
+The following are not established by the existing smoke tests:
+
+1. **Actuator-rate and thrust-vector allocation consistency.** The terminal controller computes throttle from the magnitude of the requested acceleration vector and computes a requested tilt using `atan2`, then clips tilt to ±35 degrees. If the requested vector lies outside that cone, the clipped thrust direction no longer produces the requested acceleration, while throttle is still based on the unclipped vector magnitude. In addition, the plant applies a 20 deg/s angle-rate limit, but the terminal controller allocates thrust as if the commanded direction were immediately achieved. At a 0.2 s simulation step, the thrust axis can move at most 4 degrees per step. This can create a material vertical-braking shortfall during rapid attitude changes. The MPC rollout does include angle-rate dynamics; the terminal feedback inversion does not fully account for them.
+
+2. **Perfect wind-state information.** The plant evolves a hidden Ornstein–Uhlenbeck wind state, but the guidance functions receive the exact internal `wind_x` variable under the name `wind_estimate`. Position and velocity have explicit sensor noise; wind has no measurement or estimation error. Therefore, the stated wind-compensated result assumes perfect instantaneous wind knowledge. This is optimistic and must either be modelled as an explicit wind-estimator/sensor with justified error and latency, or the controller must be tested without access to the true disturbance state.
+
+3. **Fallback is not a demonstrated safe mode.** If the first MPC solve returns an invalid candidate, the fallback command is the initial previous command `[0,0]`. Later invalid solves reuse a potentially stale throttle/tilt pair. Finite-candidate acceptance is now stricter, but this does not make the fallback physically safe. A separate, bounded backup guidance law and transition logic require design and tests before claiming fault tolerance.
+
+4. **No touchdown attitude acceptance criterion.** Mission success currently checks touchdown position and translational velocity only. The state contains a body/thrust-axis angle but no angular-rate state, structural-load limit, or touchdown attitude requirement. A trial can therefore be labelled successful without demonstrating acceptable vehicle attitude or rotational state at contact.
+
+5. **Reserve is not a hard constraint.** The 2,000 kg reserve appears as a soft MPC cost while the terminal controller can consume it. This is correctly documented, but the study cannot claim reserve preservation as a guaranteed constraint. A fuel-feasibility or hard minimum-residual-propellant condition is needed if reserve preservation is a mission requirement.
+
+6. **Simplified aerodynamic and environmental model.** The lift/drag coefficients, areas, angle-of-attack clipping, exponential atmosphere, and wind process are assumed model parameters. They are not calibrated against a specified vehicle aerodynamic database. The 2-D model also omits coupled 6-DoF attitude, engine-cluster effects, slosh, flexible dynamics, terrain slope, and landing-leg contact mechanics.
+
+7. **MPC horizon and warm-start timing.** The prediction horizon is 6 s with 2 s control blocks, but the update interval varies between 3.0, 1.5, and 1.0 s. The warm-start shifts by one complete 2 s block at every update regardless of the actual elapsed time. This is not a time-aligned warm start when the update interval differs from 2 s. It is not necessarily destabilizing, but it can degrade solver initialization and should be corrected or ablated in a controlled test.
+
+8. **Ignition threshold simplification.** The ignition threshold is a vertical stopping-distance estimate with a 15% multiplier and 50 m additive margin. It uses maximum available vertical acceleration and does not solve a coupled lateral/attitude/fuel feasibility problem. The lateral trigger is a separate ballistic projection threshold. This is a heuristic switching rule, not a demonstrated reachable-set or robust ignition condition.
+
+### I.3 Monte Carlo and optimizer safeguards patched
+
+Two concrete implementation/reporting issues were corrected:
+
+- **Optimizer candidate validation:** a finite vector and finite `result.fun` are no longer sufficient. Candidate throttle and tilt values are checked against their bounds, and the rollout objective is recomputed at the returned candidate and compared with SciPy's reported objective before the vector is accepted. Otherwise, the controller invokes its existing fallback. This is a defensive software validation patch, not a safe-fallback design.
+- **Monte Carlo denominators:** the summary now reports an operational success rate over all attempted trials, counting simulation exceptions as unsuccessful operational outcomes, plus a separate conditional success rate over completed simulations. Trials not attempted after interruption are excluded from both rates. This prevents a run with simulation exceptions from displaying only an inflated completed-trial success rate.
+
+Automated regression tests were added for out-of-bounds optimizer candidates, inconsistent reported objectives, and operational versus conditional Monte Carlo denominators. Passing those tests will not validate the physical guidance law.
+
+### I.4 Literature comparison
+
+The audit compared the implementation against these published approaches:
+
+- Açıkmeşe and Ploen, **“Convex Programming Approach to Powered Descent Guidance for Mars Landing,”** *Journal of Guidance, Control, and Dynamics* (2007), DOI [10.2514/1.27553](https://doi.org/10.2514/1.27553). The paper formulates powered descent with explicit thrust and trajectory constraints in a convex optimization framework. It highlights that thrust constraints and landing boundary conditions are part of the mathematical problem, not merely soft penalties in a generic optimizer.
+- Blackmore, **“Minimum Landing Error Powered-Descent Guidance for Planetary Missions,”** NASA Tech Brief (2011), [NASA NTRS record 20120001230](https://ntrs.nasa.gov/citations/20120001230). This work explicitly treats target infeasibility and minimum landing error under available fuel, rather than treating every optimizer output as a feasible landing solution.
+- **“Lossless convexification of Powered-Descent Guidance with non-convex thrust bound and pointing constraints,”** AIAA/IEEE conference paper (2011), DOI [10.1109/ACC.2011.5990959](https://doi.org/10.1109/ACC.2011.5990959). It explicitly includes thrust pointing constraints, which reinforces the need to enforce the actual thrust-vector cone in the terminal controller, not only clip a requested angle after computing throttle.
+- **“Coupling of Advanced Guidance and Robust Control for the Descent and Precise Landing of Reusable Launchers,”** *Aerospace* 11(11), 914 (2024), [article](https://www.mdpi.com/2226-4310/11/11/914). This work discusses guidance/control coupling, wind modelling, angular-rate and attitude-related constraints, and robustness measures. It is directly relevant to the gap between a desired thrust direction and the rate-limited vehicle response.
+- Zaragoza Prous, Grustan-Gutierrez, and Felicetti, **“A Decreasing Horizon Model Predictive Control for Landing Reusable Launch Vehicles,”** *Aerospace* 12(2), 111 (2025), [article](https://www.mdpi.com/2226-4310/12/2/111). It identifies a fixed-horizon MPC issue in which continually deferred landing time can produce hovering-like behaviour. The present implementation uses a separate terminal controller, so this is not proof of the same defect here, but it motivates an explicit check that the phase handover and terminal schedule force finite-time touchdown rather than merely track a speed envelope.
+- **“Robust optimal powered descent guidance via model predictive convex programming,”** *Aerospace Science and Technology* 159 (2025), 109999, DOI [10.1016/j.ast.2025.109999](https://doi.org/10.1016/j.ast.2025.109999). Its chance-constrained treatment of uncertainty is a useful comparison: the current KATA-MPC Monte Carlo samples disturbances but does not impose chance constraints or prove a probability bound on constraint satisfaction.
+
+These papers do not prove that KATA-MPC is incorrect; they identify established design practices and constraints that the current simplified implementation does not yet fully include.
+
+### I.5 Required work before changing NO-GO
+
+1. Specify a wind-estimation model with explicit sensor/estimator error and latency, or remove access to the true plant wind from the controller. Record true wind and estimated wind separately.
+2. Make terminal thrust allocation respect the actual ±35 degree pointing cone and 20 deg/s rate limit. The allocation must use achievable thrust direction, not only the requested direction. Add tests for saturated lateral demand, attitude lag, and vertical braking authority.
+3. Design a backup command for invalid MPC output. Demonstrate that it is bounded and does not silently default to zero thrust on the first solve.
+4. Add touchdown attitude (and, when the model is extended, angular-rate) acceptance criteria, or explicitly narrow the mission claim to translational point-mass landing only.
+5. Correct the warm-start shift for the actual elapsed interval, or document and compare a non-shifted initialization.
+6. Add independent numerical checks: mass-flow integration versus propellant consumed, thrust-vector component checks under angle saturation, time-step refinement (0.2 s versus 0.1 s or finer), and a high-fidelity/reference trajectory comparison.
+7. Run the automated workflow, the 10-trial same-seed diagnostic, and the six fixed-seed regression replay on the exact final commit. Only then begin a fresh 500-trial batch with immutable code and separate output paths.
+
+**Final audit disposition: NO-GO.** The v5 data may be retained as preliminary simulation evidence, with its assumptions stated. Do not use it as the final 500-trial RSI reliability result until the wind-information leak, terminal actuator allocation/rate consistency, fallback behaviour, and new regression tests have been addressed and validated.
