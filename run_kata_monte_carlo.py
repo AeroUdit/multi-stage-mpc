@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import scipy
+import cvxpy
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
@@ -165,6 +166,8 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "python_version": platform.python_version(),
             "numpy_version": np.__version__,
             "scipy_version": scipy.__version__,
+            "cvxpy_version": cvxpy.__version__,
+            "cvxpy_installed_solvers": cvxpy.installed_solvers(),
             "matplotlib_version": matplotlib.__version__,
         },
         "driver": "run_kata_monte_carlo.py",
