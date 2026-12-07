@@ -764,7 +764,7 @@ The reserve penalty remains soft; 2,000 kg is not a hard protected residual. The
 
 ### J.4 Terminal and fallback control
 
-Below 100 m, a terminal feedback law is used. It tracks the variable-mass thrust-aware descent-speed envelope and applies proportional/derivative lateral correction. Its allocator calculates the achievable thrust axis after applying the pointing cone and rate limit. When the lateral request is infeasible, vertical braking is prioritised.
+Below 100 m, a terminal feedback law is used. It tracks the variable-mass thrust-aware descent-speed envelope and applies proportional/derivative lateral correction. Its allocator calculates the achievable thrust axis after applying the pointing cone and rate limit. The requested lateral thrust angle fades from 35 degrees at the handover altitude to the 5-degree touchdown attitude limit at ground level. When the lateral request is infeasible, vertical braking is prioritised. The SOCP's first planned acceleration is converted back to throttle using current mass every simulation step, preventing a held throttle fraction from unintentionally increasing acceleration as mass falls.
 
 If no valid fixed-time SOCP solution is available, a state-based backup controller recomputes thrust from the current observed state and wind estimate. It does not simply reuse the previous optimiser command. It is a numerical/model fallback within this simulation only; it is not a flight-qualified fault-management mode.
 
