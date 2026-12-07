@@ -200,7 +200,6 @@ class GfoldInspiredMPC:
         g_vec = np.array([0.0, -kata.G], dtype=float)
         dt = np.asarray(dt, dtype=float)
         thrust_slope = kata.F_MAX / mass0
-        fuel_rate_scale = kata.ISP_SEA * kata.G0 / kata.SIMULATION_DT
         max_tilt = math.tan(kata.MAX_TILT)
         rate = kata.MAX_GIMBAL_RATE
 
@@ -215,8 +214,6 @@ class GfoldInspiredMPC:
                 gamma[k] <= kata.TARGET_MAX_G * kata.G,
                 # Tangent lower bound of exp(-z): conservative physical thrust cap.
                 gamma[k] <= thrust_slope * (1.0 + z0 - z[k]),
-                # Exact discrete fuel-availability cap used by the simulated plant.
-                gamma[k] <= fuel_rate_scale * (1.0 - kata.DRY_MASS * cp.exp(-z[k])),
                 # Two-dimensional thrust cone: upward thrust within +/- MAX_TILT.
                 u[1, k] >= 0.0,
                 u[0, k] <= max_tilt * u[1, k],
