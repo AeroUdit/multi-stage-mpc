@@ -781,7 +781,7 @@ Mission success now requires:
 
 ### J.6 Ignition threshold correction
 
-The powered-descent trigger now estimates vertical stopping distance using the current one-step fuel-limited thrust, not the nominal full-tank thrust. It also projects the maximum 35-degree pointing demand into vertical braking authority and applies a 1.30 distance multiplier plus a 75 m margin. A unit test verifies that the threshold increases substantially as the vehicle approaches dry mass. This trigger is a conservative heuristic, not a formal reachable-set or propellant-feasibility guarantee.
+The powered-descent trigger now estimates vertical stopping distance using the current one-step fuel-limited thrust, not the nominal full-tank thrust. It also projects the maximum 35-degree pointing demand into vertical braking authority and applies a 1.30 distance multiplier plus a 75 m margin. When the remaining thrust cannot create positive vertical braking acceleration, the trigger fires immediately rather than assuming an artificial minimum deceleration. A unit test verifies this near-dry-mass edge case. This trigger is a conservative heuristic, not a formal reachable-set or propellant-feasibility guarantee.
 
 ### J.7 Required validation and interpretation
 
