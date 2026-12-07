@@ -493,8 +493,13 @@ class GfoldPoweredDescentMPC:
         desired_tilt_command, average_axis_magnitude = self._command_for_average_tilt(
             current_tilt, desired_tilt, hold_time
         )
+        _, achieved_average_tilt = self._average_actuator_axis(
+            current_tilt, desired_tilt_command, hold_time
+        )
         if average_axis_magnitude <= 1e-6:
             return None, "actuator_average_axis_degenerate", total_iterations
+        if abs(achieved_average_tilt - desired_tilt) > math.radians(0.5):
+            return None, "actuator_average_direction_mismatch", total_iterations
         current_mass = max(float(state[kata.STATE_M]), kata.DRY_MASS)
         requested_thrust = current_mass * first_magnitude / average_axis_magnitude
         available_thrust = kata.max_available_thrust(
