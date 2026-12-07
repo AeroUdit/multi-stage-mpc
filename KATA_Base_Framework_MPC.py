@@ -5,7 +5,7 @@ import argparse
 import csv
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -122,6 +122,7 @@ class SimulationResult:
     optimizer_finite_candidates: int
     optimizer_fallback_count: int
     optimizer_invalid_candidates: int
+    optimizer_conic_subproblem_status_counts: dict[str, int] = field(default_factory=dict)
     trajectory: Optional[np.ndarray] = None
 
 
@@ -775,6 +776,9 @@ def run_single_simulation(
         optimizer_finite_candidates=controller.finite_candidate_count,
         optimizer_fallback_count=controller.fallback_count,
         optimizer_invalid_candidates=controller.invalid_candidate_count,
+        optimizer_conic_subproblem_status_counts=dict(
+            controller.conic_subproblem_status_counts
+        ),
         trajectory=trajectory_array,
     )
 
