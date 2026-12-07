@@ -803,6 +803,13 @@ def run_single_simulation(
             if not controller.last_success:
                 optimizer_failures += 1
             next_mpc_update = elapsed + control_period
+        else:
+            # The SOCP chooses thrust acceleration. Convert the held first
+            # acceleration segment back into throttle using the current mass
+            # at every plant step; do not hold a stale throttle fraction.
+            throttle_command, tilt_command = controller.track_command(
+                observed, wind_estimate
+            )
 
         wind_x = update_wind(wind_x, SIMULATION_DT, rng)
         previous_state = state.copy()
