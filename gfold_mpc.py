@@ -169,6 +169,7 @@ class GfoldPoweredDescentMPC:
         wind_estimate: float,
         previous_solution: GfoldSolution | None = None,
         shift_time_s: float = 0.0,
+        control_hold_time_s: float = kata.MPC_UPDATE_INTERVAL,
     ) -> tuple[GfoldSolution | None, str, int]:
         n = self.NODES
         dt = float(tf) / n
@@ -198,6 +199,19 @@ class GfoldPoweredDescentMPC:
         cos_tilt = math.cos(kata.MAX_TILT)
         glideslope_tan = math.tan(math.radians(self.GLIDESLOPE_DEG))
         max_slew = kata.MAX_GIMBAL_RATE * dt
+        hold_time = max(0.2, float(control_hold_time_s))
+        rate_span = kata.MAX_GIMBAL_RATE * hold_time
+        positive_target_span = min(kata.MAX_TILT - current_tilt, rate_span)
+        negative_target_span = min(kata.MAX_TILT + current_tilt, rate_span)
+        average_positive_limit = positive_target_span * (
+            1.0 - positive_target_span / (2.0 * rate_span)
+        )
+        average_negative_limit = negative_target_span * (
+            1.0 - negative_target_span / (2.0 * rate_span)
+        )
+        first_to_second_slew = kata.MAX_GIMBAL_RATE * max(
+            0.1, dt - 0.5 * hold_time
+        )
 
         if np.max(np.linalg.norm(u_reference, axis=0)) < 1e-3:
             u_reference[1, :] = max(1.0, min(0.65 * max_accel, max_accel))
@@ -255,7 +269,12 @@ class GfoldPoweredDescentMPC:
                 -first_ref[0] / first_norm2,
             ])
             first_phi = first_angle + first_grad @ (u[:, 0] - first_ref)
-            constraints.append(first_phi == current_tilt)
+            # The planner's first control represents average thrust direction
+            # over the next controller hold, not an instantaneous gimbal jump.
+            constraints.extend([
+                first_phi <= current_tilt + average_positive_limit,
+                first_phi >= current_tilt - average_negative_limit,
+            ])
 
             phi_expr: list[Any] = [first_phi]
             for k in range(1, n):
@@ -265,9 +284,10 @@ class GfoldPoweredDescentMPC:
                 grad = np.asarray([ref[1] / norm2, -ref[0] / norm2])
                 phi = angle + grad @ (u[:, k] - ref)
                 phi_expr.append(phi)
+                allowed_slew = first_to_second_slew if k == 1 else max_slew
                 constraints.extend([
-                    phi - phi_expr[k - 1] <= max_slew,
-                    phi_expr[k - 1] - phi <= max_slew,
+                    phi - phi_expr[k - 1] <= allowed_slew,
+                    phi_expr[k - 1] - phi <= allowed_slew,
                 ])
 
             constraints.extend([
@@ -383,6 +403,28 @@ class GfoldPoweredDescentMPC:
         desired_tilt = float(np.clip(
             desired_tilt, -kata.MAX_TILT, kata.MAX_TILT
         ))
+        # Convert the planned average thrust direction into an actuator target
+        # that produces that average under the 20 deg/s rate limit.
+        average_delta = desired_tilt - current_tilt
+        max_average_delta = (
+            min(kata.MAX_TILT - current_tilt, rate_span)
+            * (1.0 - min(kata.MAX_TILT - current_tilt, rate_span) / (2.0 * rate_span))
+            if average_delta >= 0.0 else
+            min(kata.MAX_TILT + current_tilt, rate_span)
+            * (1.0 - min(kata.MAX_TILT + current_tilt, rate_span) / (2.0 * rate_span))
+        )
+        average_delta = float(np.clip(
+            average_delta, -max_average_delta if desired_tilt < current_tilt else 0.0,
+            max_average_delta if desired_tilt >= current_tilt else 0.0
+        ))
+        span = max(rate_span, 1e-9)
+        command_delta = math.copysign(
+            span * (1.0 - math.sqrt(max(0.0, 1.0 - 2.0 * abs(average_delta) / span))),
+            average_delta,
+        ) if abs(average_delta) > 1e-9 else 0.0
+        desired_tilt = float(np.clip(
+            current_tilt + command_delta, -kata.MAX_TILT, kata.MAX_TILT
+        ))
         current_mass = max(float(state[kata.STATE_M]), kata.DRY_MASS)
         requested_thrust = current_mass * first_magnitude
         available_thrust = kata.max_available_thrust(
@@ -398,6 +440,7 @@ class GfoldPoweredDescentMPC:
     def solve(
         self, observed_state: np.ndarray, wind_estimate: float = 0.0,
         elapsed_time_s: float = 0.0,
+        control_hold_time_s: float = kata.MPC_UPDATE_INTERVAL,
     ) -> tuple[float, float]:
         self.solve_count += 1
         state = np.asarray(observed_state, dtype=float)
@@ -443,6 +486,7 @@ class GfoldPoweredDescentMPC:
                 state, tf, wind_estimate=0.0,
                 previous_solution=self.previous_solution,
                 shift_time_s=shift_time_s,
+                control_hold_time_s=control_hold_time_s,
             )
             iterations += niter
             last_status = status
