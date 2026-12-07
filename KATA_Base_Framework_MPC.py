@@ -734,9 +734,15 @@ def run_single_simulation(
             )
             fallback_active = False
         elif elapsed + 1e-9 >= next_mpc_update:
+            requested_update_interval = mpc_update_interval_for_altitude(
+                observed[STATE_Y]
+            )
             try:
                 throttle_command, tilt_command = controller.solve(
-                    observed, wind_estimate, elapsed
+                    observed,
+                    wind_estimate,
+                    elapsed,
+                    update_interval=requested_update_interval,
                 )
             except Exception:
                 # A solver/programming exception must not leave a zero-thrust
@@ -754,8 +760,9 @@ def run_single_simulation(
             fallback_active = not controller.last_success
             if fallback_active:
                 optimizer_failures += 1
-            next_mpc_update = elapsed + mpc_update_interval_for_altitude(
-                observed[STATE_Y]
+            next_mpc_update = elapsed + (
+                controller.first_control_duration_s
+                if controller.last_success else requested_update_interval
             )
         elif fallback_active:
             # Recompute backup feedback on every plant step until the next
