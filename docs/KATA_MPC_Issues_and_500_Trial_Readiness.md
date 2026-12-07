@@ -691,3 +691,117 @@ These papers do not prove that KATA-MPC is incorrect; they identify established 
 7. Run the automated workflow, the 10-trial same-seed diagnostic, and the six fixed-seed regression replay on the exact final commit. Only then begin a fresh 500-trial batch with immutable code and separate output paths.
 
 **Final audit disposition: NO-GO.** The v5 data may be retained as preliminary simulation evidence, with its assumptions stated. Do not use it as the final 500-trial RSI reliability result until the wind-information leak, terminal actuator allocation/rate consistency, fallback behaviour, and new regression tests have been addressed and validated.
+
+## Appendix J. G-FOLD-inspired SOCP guidance candidate
+
+**Development branch:** \`gfold-inspired-guidance\`  
+**Implementation status:** candidate implementation; diagnostic results pending  
+**Readiness decision:** **NO-GO for the 500-trial RSI reliability dataset until the new diagnostic and fixed-seed replay pass**
+
+### J.1 Architectural change
+
+The simulation's active powered-descent path now instantiates \`GfoldInspiredMPC\` from \`gfold_mpc.py\`. The previous nonlinear L-BFGS-B controller remains in \`KATA_Base_Framework_MPC.py\` as a historical comparison and for legacy diagnostic tests; it is no longer instantiated by \`run_single_simulation()\`.
+
+The new planner is inspired by the architecture of fuel-optimal powered-descent guidance: a constrained trajectory optimisation, receding-horizon replanning, explicit thrust magnitude and pointing constraints, and a fuel objective. It uses CVXPY with the CLARABEL conic solver.
+
+This is not a reproduction of the NASA/JPL G-FOLD source code. It does not claim the original G-FOLD lossless-convexification proof. G-FOLD's published work uses convex programming for fuel-optimal pinpoint descent and explicitly treats thrust bounds and pointing constraints. This implementation adds a simplified 2-D aerodynamic model through successive reference-trajectory linearisation, along with an approximate actuator-rate model. Those additions mean the overall sequential algorithm does not inherit a general global-optimality guarantee.
+
+### J.2 Mathematical formulation
+
+The control variable is inertial thrust acceleration:
+
+\[
+u_k = \frac{T_k}{m_k}\hat{t}_k,
+\qquad z_k=\ln(m_k),
+\qquad \gamma_k \geq \|u_k\|_2.
+\]
+
+Using the constant specific impulse approximation over one prediction interval,
+
+\[
+\dot z=-\frac{\|u\|_2}{I_{sp}g_0}.
+\]
+
+For each prediction interval \(h_k\), the translational discretisation is
+
+\[
+r_{k+1}=r_k+h_kv_k+\frac{h_k^2}{2}
+(u_k+a^{aero}_k+g),
+\]
+
+\[
+v_{k+1}=v_k+h_k(u_k+a^{aero}_k+g),
+\]
+
+\[
+z_{k+1}=z_k-\frac{h_k\gamma_k}{I_{sp}g_0}.
+\]
+
+The optimiser minimises integrated thrust-acceleration magnitude, with small control-smoothing and soft reserve penalties. Because \(\gamma_k\) is penalised and constrained above \(\|u_k\|_2\), it is driven to the thrust norm at an optimum unless another active constraint changes that trade.
+
+The main convex constraints include:
+
+- \(\|u_k\|_2\leq\gamma_k\), a second-order cone.
+- \(\gamma_k\leq4.5g\).
+- A conservative affine thrust cap based on the tangent lower bound of \(\exp(-z)\), ensuring that the relaxed acceleration cap does not exceed \(T_{\max}/m\).
+- An upward thrust cone with \(u_y\geq0\) and \(|u_x|\leq\tan(35^\circ)u_y\).
+- A nonnegative altitude path constraint.
+- A lower bound on log mass corresponding to dry mass.
+- Fixed-time terminal position \([0,0]\) and terminal velocity \([0,-1.8]\) m/s.
+
+The reserve penalty remains soft; 2,000 kg is not a hard protected residual. The planner tests a finite set of candidate times around the current ballistic time-to-go and performs up to three sequential aerodynamic-reference updates. A warm start is shifted by interpolation in elapsed physical time, instead of discarding a fixed control block when the update interval changes.
+
+### J.3 Findings from the prior audit and implemented changes
+
+| Earlier finding | Change in this candidate | Remaining limitation |
+|---|---|---|
+| Perfect access to hidden true wind | Delayed, noisy, low-pass filtered wind measurement is passed to guidance | Sensor noise/delay are assumed stress-test values, not calibrated hardware data |
+| Throttle calculated before pointing-angle clipping | Terminal allocator clips the angle and rate first, then calculates throttle to preserve vertical braking authority | Vertical priority can sacrifice lateral correction; full 6-DoF control is absent |
+| Invalid MPC result reused stale/zero command | Invalid or infeasible SOCP invokes state-based emergency braking/landing feedback | Backup is not a certified abort or safety controller |
+| Touchdown attitude omitted | Success now also requires attitude within 5 degrees of vertical | One planar angle only; no angular-rate or structural-load criteria |
+| Warm-start shift ignored variable update interval | Controls are interpolated in physical prediction time | The approximation still needs performance/ablation testing |
+| Nonlinear L-BFGS-B used for main path | Main path uses a convex SOCP with explicit thrust cone and log-mass fuel model | Aerodynamic reference updates and time-of-flight selection remain sequential/heuristic |
+
+### J.4 Terminal and fallback control
+
+Below 100 m, a terminal feedback law is used. It tracks the variable-mass thrust-aware descent-speed envelope and applies proportional/derivative lateral correction. Its allocator calculates the achievable thrust axis after applying the pointing cone and rate limit. When the lateral request is infeasible, vertical braking is prioritised.
+
+If no valid fixed-time SOCP solution is available, a state-based backup controller recomputes thrust from the current observed state and wind estimate. It does not simply reuse the previous optimiser command. It is a numerical/model fallback within this simulation only; it is not a flight-qualified fault-management mode.
+
+### J.5 Wind and touchdown criteria
+
+The plant's hidden Ornstein–Uhlenbeck wind state is no longer passed directly to guidance. A synthetic sensor interface adds 5 m/s standard deviation noise, 0.4 s delay, and a 1.0 s low-pass filter time constant. These settings make the information path explicit but are not justified as real sensor specifications. They must be varied in a sensitivity study.
+
+Mission success now requires:
+
+- \(|x_{touchdown}|<2\) m.
+- \(|v_{x,touchdown}|<3\) m/s.
+- \(|v_{y,touchdown}|<5\) m/s.
+- Planar body/thrust-axis deviation from vertical below 5 degrees.
+
+### J.6 Required validation and interpretation
+
+The new implementation adds unit tests for:
+
+1. CVXPY DCP compliance of the SOCP transcription.
+2. A local fixed-time SOCP solve with terminal position, velocity, and direction-slew checks.
+3. Delayed/filtered wind-estimator behaviour.
+4. Terminal angle and gimbal-rate bounds.
+5. Nonzero emergency thrust when the state requires vertical braking.
+6. Log-mass propellant-dynamics identity.
+
+The GitHub Actions workflow compiles the new module and runs these tests, then runs the ten same-seed trials and the six historical failure-seed replay. The candidate must be evaluated using the exact branch commit. Solver feasibility, backup-guidance use, simulation exceptions, each touchdown limit, propellant residual, and confidence intervals are all separate diagnostics.
+
+No Monte Carlo success metrics are stated in this appendix until those exact workflows have completed. A passing unit test demonstrates a local software property, not vehicle reliability. A ten-trial diagnostic is a screening test, not a reliable estimate of a high success probability. The 500-trial set must remain blocked until the new controller passes the diagnostic/replay, and all failures in the final set must be retained.
+
+### J.7 Research basis
+
+The design choices are informed by:
+
+- Açıkmeşe and Ploen, “Convex Programming Approach to Powered Descent Guidance for Mars Landing,” *Journal of Guidance, Control, and Dynamics* (2007), DOI [10.2514/1.27553](https://doi.org/10.2514/1.27553).
+- “Lossless Convexification of Powered-Descent Guidance with Non-convex Thrust Bound and Pointing Constraints,” *American Control Conference* (2011), DOI [10.1109/ACC.2011.5990959](https://doi.org/10.1109/ACC.2011.5990959).
+- NASA Tech Brief, “Powered Descent Guidance with General Thrust-Pointing Constraints” (2013), [NTRS 20130009793](https://ntrs.nasa.gov/citations/20130009793).
+- CVXPY's [solver and installation documentation](https://www.cvxpy.org/install/).
+
+**Current disposition: NO-GO for the 500-trial RSI evidence run until the candidate's CI diagnostic and six-seed replay are completed and reviewed.** This is a research-simulation controller, not a flight-control implementation.
+
