@@ -377,8 +377,12 @@ def target_descent_velocity(altitude: float, mass: Optional[float] = None) -> fl
         if mass is None else max(float(mass), DRY_MASS)
     )
     available_thrust = max_available_thrust(vehicle_mass, SIMULATION_DT)
+    permitted_tilt = terminal_attitude_tilt_limit(h)
+    maximum_vertical_thrust_acceleration = (
+        available_thrust / max(vehicle_mass, 1.0) * math.cos(permitted_tilt)
+    )
     maximum_net_deceleration = max(
-        0.0, available_thrust / max(vehicle_mass, 1.0) - G
+        0.0, maximum_vertical_thrust_acceleration - G
     )
     safe_net_deceleration = BRAKING_SAFETY_FRACTION * maximum_net_deceleration
     braking_height = max(0.0, h - 5.0)
