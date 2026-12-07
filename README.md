@@ -53,7 +53,7 @@ The epigraph variable \(\gamma_k\) makes integrated thrust-acceleration norm a c
 - Fixed-time terminal position and velocity constraints.
 - A soft 2,000 kg reserve penalty. The reserve is **not** a hard protected minimum.
 
-The solver checks three candidate times based on the current ballistic time-to-go (0.85, 1.0 and 1.15 multipliers). Each selected plan is updated through up to three successive aerodynamic-linearisation passes. The first action is applied, then the problem is solved again using a warm start interpolated in elapsed physical time.
+The solver checks three candidate times based on the current ballistic time-to-go (0.85, 1.0 and 1.15 multipliers). Each candidate is updated through up to four successive aerodynamic-linearisation passes, and is accepted only when both the pointing-rate check passes and the maximum change in predicted aerodynamic acceleration is at most 1.0 m/s². The first action is applied, then the problem is solved again using a warm start interpolated in elapsed physical time.
 
 ## Wind, actuator and fallback corrections
 
