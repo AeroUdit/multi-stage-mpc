@@ -8,7 +8,7 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The v5 candidate passed its same-seed 10-trial diagnostic (10/10) and six fixed-seed regression replays (6/6), but the subsequent independent audit found unresolved perfect-wind-information, terminal actuator allocation/rate-limit, and fallback-safety issues. Two defensive/reporting patches have been committed since v5; the final exact revision must pass the full validation battery after the remaining control-design issues are addressed. Appendix I supersedes the earlier GO decision in Appendix H. Do not begin the replacement 500-trial dataset yet.
+**Current readiness decision: NO-GO pending validation of the G-FOLD-inspired rework.** A new feature branch now contains a convex powered-descent planner, rate-limited thrust allocation, a non-oracular wind assumption, and a vertical-priority backup controller. It is not yet validated against the 10-trial diagnostic or six fixed-seed regression set. Appendix J documents the new formulation and its limits. Do not start the 500-trial dataset or merge this branch until its automated tests and closed-loop simulations pass.
 
 The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
 
@@ -691,3 +691,74 @@ These papers do not prove that KATA-MPC is incorrect; they identify established 
 7. Run the automated workflow, the 10-trial same-seed diagnostic, and the six fixed-seed regression replay on the exact final commit. Only then begin a fresh 500-trial batch with immutable code and separate output paths.
 
 **Final audit disposition: NO-GO.** The v5 data may be retained as preliminary simulation evidence, with its assumptions stated. Do not use it as the final 500-trial RSI reliability result until the wind-information leak, terminal actuator allocation/rate consistency, fallback behaviour, and new regression tests have been addressed and validated.
+
+## Appendix J. G-FOLD-inspired convex MPC rework
+
+**Feature branch:** `gfold-inspired-guidance-rework`  
+**Status:** implementation under validation; not merged into `main`.
+
+### J.1 Design reference and what is being adapted
+
+G-FOLD means **Guidance for Fuel-Optimal Large Diverts**. The published formulation uses a point-mass powered-descent model, optimizes a thrust-vector history subject to terminal landing conditions and trajectory/control constraints, and uses lossless convexification to create a second-order-cone optimization problem. The G-FOLD flight-test paper reports flight-test agreement for trajectories generated with the stated model. It also explicitly notes that its planetary formulation assumes uniform gravity and neglects aerodynamic forces, and explains that attitude can be redirected quickly enough to decouple attitude dynamics for its point-mass guidance formulation.
+
+KATA is different: it has a 2-D terrestrial atmosphere model, stochastic wind, a finite thrust-axis slew rate, and terminal feedback. The new branch is therefore labelled **G-FOLD-inspired**, not a reproduction or certification of G-FOLD.
+
+### J.2 Convex powered-descent formulation
+
+The planner uses:
+
+- Position `r=[x,y]`, velocity `v=[vx,vy]`, and log mass `z=ln(m)`.
+- Thrust acceleration `u=T/m` and relaxed thrust-acceleration magnitude `s=Gamma/m`.
+- The transformed mass equation `z_dot = -s/(Isp*g0)`.
+- A second-order-cone constraint `||u||_2 <= s`.
+- A vertical thrust-pointing cone `u_y >= cos(theta_max)*s`.
+- An upper acceleration bound frozen at the current mass, `s <= min(F_MAX/m_current, TARGET_MAX_G*g)`. Because mass decreases during the burn, this is conservative for the fixed-thrust limit over the prediction horizon.
+- A minimum mass constraint `m >= dry_mass + reserve_fuel`.
+- No-subsurface and 45-degree target-centred glide-slope constraints.
+- Fixed-time landing boundary conditions `r(tf)=0`, `v(tf)=0`.
+
+For a fixed final time and frozen aerodynamic acceleration at each successive-convexification iteration, the objective is
+
+`min sum_k s_k * dt`.
+
+Since `z_dot=-s/(Isp*g0)`, minimizing the integral of `s` maximizes final log mass under this transformed model. A small outer search evaluates several fixed final times; this is a finite duration grid, not a continuous-time global optimization of final time.
+
+The translational discrete dynamics use constant acceleration within each node:
+
+`v[k+1] = v[k] + dt*(g + a_aero[k] + u[k])`
+
+`r[k+1] = r[k] + dt*v[k] + 0.5*dt^2*(g + a_aero[k] + u[k])`.
+
+Aerodynamic acceleration is re-evaluated from the last reference trajectory for three successive-convexification passes. The mass model uses sea-level specific impulse as a conservative lower bound rather than the altitude-dependent value used by the plant.
+
+### J.3 Specific fixes implemented in the feature branch
+
+1. The powered-descent command is generated by a CVXPY/Clarabel SOCP rather than the previous L-BFGS-B rollout objective.
+2. The controller no longer receives the plant's hidden OU wind state. It uses a zero-wind nominal estimate; the actual random wind remains an external plant disturbance.
+3. The terminal controller projects its requested acceleration onto the thrust direction achievable at the actuator's rate-limited midpoint. Throttle is calculated from the projected achievable acceleration, not the unclipped requested vector magnitude.
+4. If a convex solve is infeasible or fails residual checks, a separate vertical-priority feedback law is used instead of reusing a stale command or defaulting to zero throttle.
+5. Thrust-direction changes between SOCP nodes are constrained using successive local linearizations of the angle and checked against exact direction changes after each solve.
+6. The first planned direction is constrained by the average angle reachable during the actual guidance-command hold time. The planned average is mapped back to an actuator target angle using the rate limit.
+7. Prior predicted trajectories and thrust profiles are resampled at shifted physical times for the next solve. This removes the previous fixed one-block shift that ignored the variable replanning interval.
+8. The 2,000 kg nominal propellant reserve is now a hard minimum mass constraint in the SOCP, rather than only a soft objective term. If this makes the landing problem infeasible, the solver must declare infeasibility and use the backup law; it must not silently spend the reserve.
+
+### J.4 What remains approximate or unproven
+
+- The original G-FOLD lossless-convexification theorem does not automatically certify this complete KATA problem. Aerodynamics are frozen and successively updated; the final time is selected from a finite grid; gimbal-rate constraints are locally linearized; and the plant retains a nonlinear midpoint integrator. This is a G-FOLD-inspired convex subproblem sequence, not a proof of global optimality for the complete nonlinear system.
+- The SOCP uses a zero-wind nominal model. It removes perfect wind-state information, but it does not yet include a validated wind observer, chance constraints, or a formal robust tube around the trajectory.
+- Gimbal slew is represented at trajectory nodes and in the first-command average-direction approximation. It is not a full rigid-body/actuator model with inertia, torque, angular rates, engine dynamics, or structural limits.
+- The model remains 2-D and point-mass. The 45-degree glide-slope cone is a configurable modelling assumption, not a vehicle-certified landing corridor.
+- The vertical-priority backup controller is a defined nonzero backup policy, not a formally verified safe mode.
+- A hard 2,000 kg reserve protects propellant by making the SOCP infeasible if it cannot meet the reserve. This reserve value remains a modelling choice that requires mission justification.
+- The original point-mass plant has no touchdown attitude or angular-rate success criterion. The claims must remain limited to translational landing until those states and limits are modelled.
+
+### J.5 Validation required before merge
+
+1. Pass automated syntax, SOCP feasibility, terminal residual, pointing-cone, actuator-slew, backup-law, and summary-accounting tests on the exact feature-branch commit.
+2. Run a small set of deterministic scenarios with zero wind, positive and negative horizontal velocity, nonzero initial tilt, actuator saturation, and reserve-limited infeasibility.
+3. Run the same-seed 10-trial diagnostic and the six previous failure-seed regression replay on the same immutable branch commit.
+4. Inspect every failed or fallback trial, not only the success percentage. Record solver status, terminal residuals, fuel reserve, minimum altitude, thrust saturation, slew saturation, and run-time cost.
+5. Compare 0.2 s and 0.1 s plant integration, and compare the convex planned path against the nonlinear plant path. This is necessary to detect discretization and model mismatch.
+6. Only after those results are reviewed should a new 500-trial Monte Carlo dataset be authorized. Keep it separate from the earlier 43-trial and v5 datasets.
+
+**Appendix J disposition: HOLD / NO-GO pending validation.** The new formulation is materially closer to the published G-FOLD architecture, but the branch must earn acceptance through closed-loop simulation. No flight-readiness or globally optimality claim is made.
