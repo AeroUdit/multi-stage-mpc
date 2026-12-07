@@ -54,7 +54,7 @@ class GfoldPoweredDescentMPC:
         self.last_solve_elapsed_s: float | None = None
         self.solve_count = 0
         self.successful_solves = 0
-        self.total_nfev = 0
+        self.total_nfev: int | None = None  # Conic solvers do not expose SciPy-style nfev.
         self.total_nit = 0
         self.status_counts: dict[str, int] = {}
         self.conic_subproblem_status_counts: dict[str, int] = {}
@@ -532,7 +532,6 @@ class GfoldPoweredDescentMPC:
                 best = candidate
 
         self.total_nit += iterations
-        self.total_nfev = 0  # Interior-point SOCP does not expose SciPy nfev.
         self.last_solve_elapsed_s = elapsed_time_s
 
         if best is None:
