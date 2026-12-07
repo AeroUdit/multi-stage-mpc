@@ -15,6 +15,28 @@ import cvxpy as cp
 import numpy as np
 
 
+def linearized_thrust_over_mass(
+    thrust: Any,
+    mass: Any,
+    reference_thrust: np.ndarray,
+    reference_mass: float,
+) -> Any:
+    """First-order Taylor model of T/m, exact at the reference point.
+
+    f(T,m)=T/m has gradient (1/m_bar, -T_bar/m_bar**2), giving
+    T/m ~= T/m_bar - T_bar*(m-m_bar)/m_bar**2.
+    """
+    if not math.isfinite(float(reference_mass)) or reference_mass <= 0.0:
+        raise ValueError("reference_mass must be finite and positive")
+    reference_vector = np.asarray(reference_thrust, dtype=float)
+    if not np.all(np.isfinite(reference_vector)):
+        raise ValueError("reference_thrust must contain only finite values")
+    return (
+        thrust / reference_mass
+        - reference_vector * (mass - reference_mass) / (reference_mass * reference_mass)
+    )
+
+
 class GfoldInspiredMPC:
     """Receding-horizon SOCP guidance with a G-FOLD-style fuel objective."""
 
@@ -259,10 +281,8 @@ class GfoldInspiredMPC:
             # First-order Taylor model of T/m around the current SCP reference:
             # T/m ~= T_bar/m_bar + (T-T_bar)/m_bar
             #        - T_bar*(m-m_bar)/m_bar^2.
-            thrust_acceleration = (
-                thrust[:, j] / mbar
-                - tbar * (mass[j] - mbar) / (mbar * mbar)
-                + tbar / mbar
+            thrust_acceleration = linearized_thrust_over_mass(
+                thrust[:, j], mass[j], tbar, mbar
             )
 
             ref_vx = float(reference["velocity"][0, j])
