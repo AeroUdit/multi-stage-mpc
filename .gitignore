@@ -1,0 +1,21 @@
+# Python bytecode and interpreter caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python environments and test/tool caches
+.venv/
+venv/
+.env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+
+# Local generated outputs and experiment results
+results/
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db

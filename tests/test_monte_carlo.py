@@ -12,6 +12,7 @@ from run_kata_monte_carlo import (
     CSV_FIELDS,
     checkpoint_signature,
     error_row,
+    is_generated_repository_path,
     load_qualification_manifest,
     load_resume_checkpoint,
     trial_seed_for,
@@ -193,6 +194,15 @@ class MonteCarloResumeTests(unittest.TestCase):
             encoding="utf-8",
         )
         return manifest_path
+
+    def test_repository_fingerprint_excludes_machine_generated_caches(self) -> None:
+        self.assertTrue(is_generated_repository_path("results/run.csv"))
+        self.assertTrue(is_generated_repository_path("tests/__pycache__/test_mpc.pyc"))
+        self.assertTrue(is_generated_repository_path(".pytest_cache/v/cache/nodeids"))
+        self.assertTrue(is_generated_repository_path(".venv/lib/python/site-packages/package.py"))
+        self.assertTrue(is_generated_repository_path(".coverage"))
+        self.assertFalse(is_generated_repository_path("tests/test_monte_carlo.py"))
+        self.assertFalse(is_generated_repository_path(".github/workflows/mpc-diagnostic.yml"))
 
     def test_qualification_manifest_accepts_only_matching_full_gate(self) -> None:
         path = self._write_go_manifest()

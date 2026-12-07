@@ -158,6 +158,26 @@ def metric_summary(values: list[float]) -> dict[str, float | None]:
 
 QUALIFICATION_MANIFEST_SCHEMA = 1
 QUALIFICATION_MANIFEST_DEFAULT = "results/KATA_MPC_500_RUN_GO.json"
+GENERATED_REPOSITORY_DIRECTORIES = {
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".venv", "venv", "node_modules", ".ipynb_checkpoints",
+}
+GENERATED_REPOSITORY_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+
+
+def is_generated_repository_path(relative_path: str) -> bool:
+    """Return True for result files, interpreter caches, and local build artefacts."""
+    normalized = relative_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    parts = normalized.split("/")
+    name = parts[-1] if parts else ""
+    return (
+        normalized.startswith("results/")
+        or any(part in GENERATED_REPOSITORY_DIRECTORIES for part in parts)
+        or Path(name).suffix.lower() in GENERATED_REPOSITORY_SUFFIXES
+        or name in {".coverage", ".DS_Store"}
+    )
 
 
 def source_fingerprint() -> str:
@@ -187,7 +207,7 @@ def source_fingerprint() -> str:
         os.fsdecode(raw_path)
         for raw_path in tracked + untracked
         if raw_path
-        and not os.fsdecode(raw_path).replace("\\", "/").startswith("results/")
+        and not is_generated_repository_path(os.fsdecode(raw_path))
     }
     if not relative_paths:
         raise RuntimeError("The repository contains no fingerprintable source files.")
