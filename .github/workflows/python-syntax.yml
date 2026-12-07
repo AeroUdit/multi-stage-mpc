@@ -39,7 +39,20 @@ jobs:
           assert kata.MPC_OPTIMIZER_MAXLS == 20
           assert 0.0 <= throttle <= 1.0
           assert abs(tilt) <= kata.MAX_TILT
-          print("MPC solver telemetry smoke test passed.")
+
+          mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+          heights = [0.0, 60.0, 150.0, 500.0, 2000.0, 25000.0]
+          descent_speeds = [
+              abs(kata.target_descent_velocity(height, mass))
+              for height in heights
+          ]
+          assert abs(descent_speeds[0] - kata.TARGET_TOUCHDOWN_SPEED) < 1e-9
+          assert all(a <= b + 1e-9 for a, b in zip(descent_speeds, descent_speeds[1:]))
+          assert max(descent_speeds) <= kata.MAX_REFERENCE_DESCENT_SPEED
+          assert kata.TERMINAL_CONTROL_ALTITUDE == 150.0
+          assert kata.TERMINAL_VERTICAL_GAIN >= 3.0
+          print("MPC solver and thrust-aware descent-guidance smoke tests passed.")
+          print("Descent-speed reference:", dict(zip(heights, descent_speeds)))
           print("Termination messages:", controller.status_counts)
           print("Iterations:", controller.total_nit, "function evaluations:", controller.total_nfev)
           PY
