@@ -50,6 +50,7 @@ CSV_FIELDS = [
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
+    "optimizer_conic_subproblem_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
     "error_type", "error_message",
@@ -106,6 +107,9 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_total_nfev": int(result.optimizer_total_nfev),
         "optimizer_total_nit": int(result.optimizer_total_nit),
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
+        "optimizer_conic_subproblem_status_counts": json.dumps(
+            result.optimizer_conic_subproblem_status_counts, sort_keys=True
+        ),
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
         "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
@@ -209,6 +213,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
         "guidance_algorithm": {
             "controller": "G-FOLD-inspired receding-horizon SOCP",
             "solver": "CVXPY with Clarabel",
+            "objective_solver_method": "second-order cone interior-point optimization",
             "reference": "Açıkmeşe and Ploen lossless-convexification powered-descent formulation",
             "nodes": "adaptive; target one node per controller hold, bounded to 6..48 nodes",
             "flight_time_search_multipliers": [0.95, 1.15, 1.35, 1.55],
@@ -277,6 +282,7 @@ def build_summary(
         int(row["optimizer_invalid_candidates"]) for row in completed
     )
     solver_status_counts: dict[str, int] = {}
+    conic_subproblem_status_counts: dict[str, int] = {}
     for row in completed:
         try:
             run_counts = json.loads(row.get("optimizer_status_counts") or "{}")
@@ -285,6 +291,16 @@ def build_summary(
         for message, count in run_counts.items():
             solver_status_counts[str(message)] = (
                 solver_status_counts.get(str(message), 0) + int(count)
+            )
+        try:
+            conic_counts = json.loads(
+                row.get("optimizer_conic_subproblem_status_counts") or "{}"
+            )
+        except (TypeError, json.JSONDecodeError):
+            conic_counts = {}
+        for message, count in conic_counts.items():
+            conic_subproblem_status_counts[str(message)] = (
+                conic_subproblem_status_counts.get(str(message), 0) + int(count)
             )
 
     def values(field: str) -> list[float]:
@@ -356,11 +372,14 @@ def build_summary(
                 100.0 * total_fallbacks / total_solver_calls
                 if total_solver_calls else None
             ),
-            "termination_message_counts": dict(sorted(solver_status_counts.items())),
+            "guidance_outcome_counts": dict(sorted(solver_status_counts.items())),
+            "conic_subproblem_status_counts": dict(sorted(conic_subproblem_status_counts.items())),
+            "total_conic_iterations": int(total_nit),
+            "function_evaluations": None,
             "note": (
-                "Solver success, valid candidate availability, fallback use, and mission outcome "
-                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
-                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+                "One solver call is one guidance replan. The SOCP may solve multiple fixed-time "
+                "candidates and successive-convexification subproblems within that call. Inner "
+                "Clarabel statuses are reported separately; function evaluations are not applicable."
             ),
         },
         "simulation_errors": [
