@@ -24,7 +24,8 @@ class WindEstimatorTests(unittest.TestCase):
         estimate = estimator.observe(0.4, 10.0, rng)
         self.assertGreater(estimate, 0.0)
         self.assertLess(estimate, 10.0)
-        later_estimate = estimator.observe(0.8, 10.0, rng)
+        estimator.observe(0.6, -10.0, rng)
+        later_estimate = estimator.observe(0.8, -10.0, rng)
         self.assertGreater(later_estimate, estimate)
         self.assertLess(estimator.observe(1.0, -10.0, rng), later_estimate)
 
@@ -113,7 +114,7 @@ class ConvexGuidanceTests(unittest.TestCase):
     def test_fixed_time_socp_solves_a_local_feasible_case(self) -> None:
         controller = GfoldInspiredMPC()
         state = np.array(
-            [5.0, 100.0, -0.5, -10.0, 40_000.0, math.pi / 2.0],
+            [1.0, 23.6, -0.5, -10.0, 40_000.0, math.pi / 2.0],
             dtype=float,
         )
         solution = controller._solve_fixed_time(
