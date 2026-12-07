@@ -112,7 +112,64 @@ jobs:
           assert not finite_iterate_controller.last_success
           assert abs(throttle - 0.6) < 1e-12
           assert abs(tilt - 0.05) < 1e-12
-          print("Invalid candidate fallback and finite unsuccessful iterate tests passed.")
+          out_of_bounds_controller = kata.PoweredDescentMPC()
+          out_of_bounds_result = SimpleNamespace(
+              x=np.array([1.5, 0.05] * kata.MPC_CONTROL_COUNT),
+              fun=123.0,
+              success=True,
+              message="test out-of-bounds candidate",
+              nfev=1,
+              nit=1,
+          )
+          with patch.object(kata, "minimize", return_value=out_of_bounds_result):
+              throttle, tilt = out_of_bounds_controller.solve(state, wind_estimate=0.0)
+          assert out_of_bounds_controller.fallback_count == 1
+          assert out_of_bounds_controller.invalid_candidate_count == 1
+          assert throttle == 0.0 and tilt == 0.0
+
+          inconsistent_controller = kata.PoweredDescentMPC()
+          inconsistent_result = SimpleNamespace(
+              x=np.array([0.6, 0.05] * kata.MPC_CONTROL_COUNT),
+              fun=123.0,
+              success=True,
+              message="test inconsistent objective",
+              nfev=1,
+              nit=1,
+          )
+          with patch.object(kata, "minimize", return_value=inconsistent_result):
+              throttle, tilt = inconsistent_controller.solve(state, wind_estimate=0.0)
+          assert inconsistent_controller.fallback_count == 1
+          assert inconsistent_controller.invalid_candidate_count == 1
+          assert throttle == 0.0 and tilt == 0.0
+          print("Invalid candidate fallback, bounds, objective consistency, and finite unsuccessful iterate tests passed.")
+          PY
+      - name: Test Monte Carlo denominator accounting
+        run: |
+          python - <<'PY'
+          import run_kata_monte_carlo as mc
+
+          success = {
+              "status": "completed", "success": 1, "landed": 1,
+              "optimizer_nonconvergence_flags": 0, "optimizer_solve_count": 0,
+              "optimizer_successful_solves": 0, "optimizer_total_nfev": 0,
+              "optimizer_total_nit": 0, "optimizer_finite_candidates": 0,
+              "optimizer_fallback_count": 0, "optimizer_invalid_candidates": 0,
+              "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
+              "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
+              "fuel_consumed_kg": 100.0, "fuel_remaining_kg": 23900.0,
+              "flight_time_s": 100.0,
+          }
+          error = {"status": "simulation_error", "trial": 2, "trial_seed": 2,
+                   "error_type": "RuntimeError", "error_message": "test"}
+          summary = mc.build_summary([success, error], 1, 3, 2.0)
+          mission = summary["mission_success"]
+          assert mission["probability_percent"] == 50.0
+          assert mission["attempted_trials_denominator"] == 2
+          assert mission["conditional_on_completed_probability_percent"] == 100.0
+          assert mission["conditional_on_completed_denominator"] == 1
+          assert mission["not_attempted_trials_excluded_from_both_rates"] == 1
+          assert summary["execution"]["simulation_errors"] == 1
+          print("Operational/conditional success-rate denominator tests passed.")
           PY
       - name: Smoke-test ensemble average plot
         run: |
