@@ -122,6 +122,7 @@ class SimulationResult:
     optimizer_successful_solves: int
     optimizer_total_nfev: int
     optimizer_total_nit: int
+    optimizer_total_solver_time_s: float
     optimizer_status_counts: dict[str, int]
     optimizer_finite_candidates: int
     optimizer_fallback_count: int
@@ -846,6 +847,7 @@ def run_single_simulation(
         optimizer_successful_solves=controller.successful_solves,
         optimizer_total_nfev=controller.total_nfev,
         optimizer_total_nit=controller.total_nit,
+        optimizer_total_solver_time_s=controller.total_solver_time_s,
         optimizer_status_counts=dict(controller.status_counts),
         optimizer_finite_candidates=controller.finite_candidate_count,
         optimizer_fallback_count=controller.fallback_count,
