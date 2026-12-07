@@ -66,6 +66,10 @@ class GfoldInspiredMPC:
         self.total_nfev = 0
         self.total_nit = 0
         self.status_counts: dict[str, int] = {}
+        self.conic_solve_count = 0
+        self.conic_optimal_count = 0
+        self.conic_failure_count = 0
+        self.conic_status_counts: dict[str, int] = {}
         self.finite_candidate_count = 0
         self.fallback_count = 0
         self.invalid_candidate_count = 0
@@ -312,6 +316,7 @@ class GfoldInspiredMPC:
             problem, variables = self._build_solve(
                 state0, dt, aero, reference_controls
             )
+            self.conic_solve_count += 1
             try:
                 variables["u"].value = reference_controls
                 problem.solve(
@@ -323,12 +328,18 @@ class GfoldInspiredMPC:
                     tol_gap_rel=1e-6,
                     verbose=False,
                 )
-            except Exception:
+            except Exception as exc:
+                self.conic_failure_count += 1
+                key = f"exception:{type(exc).__name__}"
+                self.conic_status_counts[key] = self.conic_status_counts.get(key, 0) + 1
                 return None
 
             status = str(problem.status)
+            self.conic_status_counts[status] = self.conic_status_counts.get(status, 0) + 1
             if status != cp.OPTIMAL:
+                self.conic_failure_count += 1
                 return None
+            self.conic_optimal_count += 1
             nit = int(getattr(problem.solver_stats, "num_iters", 0) or 0)
             self.total_nit += nit
 
