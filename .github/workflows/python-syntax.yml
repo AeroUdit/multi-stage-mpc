@@ -2,7 +2,7 @@ name: Python validation
 
 on:
   push:
-    branches: [main]
+    branches: [main, gfold-inspired-guidance-rework]
   pull_request:
     branches: [main, gfold-inspired-guidance-rework]
 
