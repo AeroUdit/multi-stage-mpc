@@ -104,7 +104,10 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_nonconvergence_flags": int(result.optimizer_failures),
         "optimizer_solve_count": int(result.optimizer_solve_count),
         "optimizer_successful_solves": int(result.optimizer_successful_solves),
-        "optimizer_total_nfev": int(result.optimizer_total_nfev),
+        "optimizer_total_nfev": (
+            "" if result.optimizer_total_nfev is None
+            else int(result.optimizer_total_nfev)
+        ),
         "optimizer_total_nit": int(result.optimizer_total_nit),
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
         "optimizer_conic_subproblem_status_counts": json.dumps(
@@ -274,7 +277,12 @@ def build_summary(
     total_successful_solver_calls = sum(
         int(row["optimizer_successful_solves"]) for row in completed
     )
-    total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
+    nfev_values = [
+        int(row["optimizer_total_nfev"])
+        for row in completed
+        if row.get("optimizer_total_nfev") not in (None, "")
+    ]
+    total_nfev = sum(nfev_values) if nfev_values else None
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
@@ -359,7 +367,7 @@ def build_summary(
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
-            "total_function_evaluations": int(total_nfev),
+            "total_function_evaluations": total_nfev,
             "total_optimizer_iterations": int(total_nit),
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
