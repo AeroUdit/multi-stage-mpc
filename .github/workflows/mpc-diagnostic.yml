@@ -2,10 +2,18 @@ name: KATA-MPC 10-trial solver diagnostic
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "KATA_Base_Framework_MPC.py"
+      - "gfold_guidance.py"
+      - "run_kata_monte_carlo.py"
+      - "requirements.txt"
+      - ".github/workflows/mpc-diagnostic.yml"
   push:
     branches: [main]
     paths:
       - "KATA_Base_Framework_MPC.py"
+      - "gfold_guidance.py"
       - "run_kata_monte_carlo.py"
       - "requirements.txt"
       - ".github/workflows/mpc-diagnostic.yml"
@@ -62,11 +70,19 @@ jobs:
           assert execution["completed_trials"] == 10, execution
           assert execution["simulation_errors"] == 0, execution
           assert diagnostics["total_solver_calls"] > 0, diagnostics
-          assert diagnostics["finite_candidate_calls"] + diagnostics["fallback_calls"] == diagnostics["total_solver_calls"], diagnostics
+          assert diagnostics["finite_candidate_calls"] + diagnostics["invalid_candidate_calls"] == diagnostics["total_solver_calls"], diagnostics
+          assert diagnostics["solver_subproblem_accounting_gap"] == 0, diagnostics
+          assert diagnostics["replan_requests"] > 0, diagnostics
+          assert diagnostics["usable_replans"] + diagnostics["failed_replans"] == diagnostics["replan_requests"], diagnostics
+          assert diagnostics["fallback_calls"] <= diagnostics["failed_replans"], diagnostics
           assert diagnostics["termination_message_counts"], diagnostics
           print("10-trial diagnostic structure passed.")
           print("Mission successes:", summary["mission_success"]["successful_trials"], "/ 10")
-          print("Solver success rate:", diagnostics["solver_success_rate_percent"])
+          print("Operational success rate:", summary["mission_success"]["probability_percent"])
+          print("Replan success rate:", diagnostics["replan_success_rate_percent"])
+          print("Strict terminal plans:", diagnostics["strict_terminal_plans"])
+          print("Relaxed terminal plans:", diagnostics["relaxed_terminal_plans"])
+          print("Exact OPTIMAL conic status rate:", diagnostics["exact_optimal_status_rate_percent"])
           print("Termination messages:", diagnostics["termination_message_counts"])
           print("Fallback calls:", diagnostics["fallback_calls"])
           PY
