@@ -139,7 +139,7 @@ The current candidate passed the same-seed 10-trial diagnostic and replayed all 
 
 ## Latest guidance candidate validated for the replacement 500-trial run
 
-The latest candidate is source revision b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc. In GitHub Actions it achieved 10/10 mission successes in the same-seed diagnostic and 6/6 on the six regression seeds from the interrupted 43-trial batch. The fixed regression cases are not independent random trials and are not pooled into the 10-trial confidence interval.
+The v5 candidate (source revision b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc) achieved 10/10 mission successes in the same-seed diagnostic and 6/6 on the six regression seeds from the interrupted 43-trial batch. However, an independent mathematical and literature audit found unresolved wind-state information leakage, terminal thrust-vector allocation/rate-limit inconsistency, and an unsafe unvalidated fallback. The v5 result is preliminary evidence only; the current readiness decision is **NO-GO** for the RSI 500-trial reliability run. See Appendix I of the issue report.
 
 Key metrics from the 10-trial diagnostic:
 - Mean absolute landing offset 0.190 m; maximum 0.425 m.
@@ -151,7 +151,7 @@ Key metrics from the 10-trial diagnostic:
 
 The six-seed replay also passed all cases and retained at least 6,316 kg propellant. Details, exact metrics, limits, and the separate 95% Wilson intervals are in the [issue register, Appendix H](docs/KATA_MPC_Issues_and_500_Trial_Readiness.md).
 
-The revised 500-trial run must use new output filenames so its results are not mixed with the old-controller 43-trial baseline. The command below also stores every trajectory:
+Do not start the revised 500-trial run yet. The command below is retained as the eventual run command only after Appendix I's NO-GO items are fixed and the final exact commit passes the required diagnostic battery. It uses new output filenames so results are not mixed with the old-controller 43-trial baseline:
 
 ```bash
 git pull origin main
