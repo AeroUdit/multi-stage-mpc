@@ -218,6 +218,46 @@ class ConvexGuidanceTests(unittest.TestCase):
         self.assertGreater(throttle_at_initial_mass, throttle_after_burn)
         self.assertAlmostEqual(tilt, math.radians(2.0), places=10)
 
+    def test_initial_scvx_reference_is_a_slew_feasible_coast_to_brake_path(self) -> None:
+        controller = GfoldInspiredMPC()
+        state = np.array(
+            [4000.0, 25000.0, -140.0, -90.0, 49_600.0, math.pi / 2.0],
+            dtype=float,
+        )
+        dt, _ = controller._grid(150.0, 3.0)
+        controls = controller._initial_reference_controls(
+            state, dt, wind_estimate=0.0
+        )
+        self.assertEqual(controls.shape, (2, len(dt)))
+        self.assertTrue(np.all(np.isfinite(controls)))
+        norms = np.linalg.norm(controls, axis=0)
+        self.assertGreater(float(np.min(controls[1, :])), 0.0)
+        self.assertLessEqual(
+            float(np.max(np.abs(controls[0, :]) - math.tan(kata.MAX_TILT) * controls[1, :])),
+            1e-5,
+        )
+        self.assertLessEqual(float(np.max(norms)), kata.TARGET_MAX_G * kata.G)
+        self.assertTrue(
+            controller._slew_is_consistent(
+                controls, state[kata.STATE_THETA], dt
+            )
+        )
+
+    def test_initial_reference_does_not_start_from_a_ground_crossing_coast(self) -> None:
+        controller = GfoldInspiredMPC()
+        state = np.array(
+            [4000.0, 25000.0, -140.0, -90.0, 49_600.0, math.pi / 2.0],
+            dtype=float,
+        )
+        dt, _ = controller._grid(150.0, 3.0)
+        controls = controller._initial_reference_controls(state, dt, wind_estimate=0.0)
+        aero = controller._reference_aerodynamics(state, controls, dt, wind_estimate=0.0)
+        # The seeded path has a nonzero, physically directed vertical thrust
+        # throughout the descent; it must not be the previous all-zero coast.
+        self.assertTrue(np.all(np.isfinite(aero)))
+        self.assertGreater(float(np.linalg.norm(controls[:, 0])), 0.05)
+        self.assertGreater(float(np.mean(controls[1, :])), 1.0)
+
     def test_fixed_time_socp_solves_a_local_feasible_case(self) -> None:
         controller = GfoldInspiredMPC()
         state = np.array(

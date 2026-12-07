@@ -240,6 +240,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "solver": "CLARABEL",
             "successive_convexification_iterations": gfold_mpc.SCVX_ITERATIONS,
             "aerodynamic_reference_convergence_tolerance_m_s2": gfold_mpc.SCVX_AERO_CONVERGENCE_TOL_M_S2,
+            "initial_reference": "quintic Hermite coast-to-brake seed with iterative plant aerodynamics and log-mass",
             "objective": "integral thrust-acceleration norm plus small control-smoothing and reserve-shortfall penalties",
             "fuel_model": "convex log-mass dynamics with thrust-acceleration epigraph",
             "time_of_flight_search_factors": list(gfold_mpc.TIME_OF_FLIGHT_FACTORS),

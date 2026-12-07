@@ -25,14 +25,14 @@ import KATA_Base_Framework_MPC as kata
 
 
 SOCP_INTERVAL_TARGET_S = 1.6
-SOCP_MAX_INTERVALS = 36
+SOCP_MAX_INTERVALS = 64
 SOCP_MIN_INTERVALS = 8
 SCVX_ITERATIONS = 4
 SCVX_SLEW_TOL_RAD = math.radians(0.75)
 SCVX_AERO_CONVERGENCE_TOL_M_S2 = 1.0
 SCVX_ACTUATOR_GAIN_TOL = 0.002
 SCVX_MAX_SOLVER_ITERATIONS = 150
-TIME_OF_FLIGHT_FACTORS = (1.20, 1.35, 1.50)
+TIME_OF_FLIGHT_FACTORS = (2.35, 2.50, 2.65)
 TERMINAL_VELOCITY_TARGET = -kata.TARGET_TOUCHDOWN_SPEED
 TERMINAL_POSITION_TOL_M = 0.03
 TERMINAL_VELOCITY_TOL_M_S = 0.03
@@ -109,6 +109,117 @@ class GfoldInspiredMPC:
             np.interp(query, old_t, old_u[0], left=old_u[0, 0], right=old_u[0, -1]),
             np.interp(query, old_t, old_u[1], left=old_u[1, 0], right=old_u[1, -1]),
         ])
+
+    @staticmethod
+    def _initial_reference_controls(
+        state0: np.ndarray,
+        dt: np.ndarray,
+        wind_estimate: float,
+    ) -> np.ndarray:
+        """Create a non-ballistic, coast-to-brake reference for the first SCvx pass.
+
+        A zero-control warm start can cross the ground long before the chosen
+        terminal time. The old aerodynamic linearisation then continued along
+        that ground-clamped, physically meaningless trajectory and often made
+        the powered-descent SOCP infeasible. This seed is a quintic Hermite
+        path matching the current position/velocity, a thrust-free initial
+        acceleration, and a gentle terminal acceleration. Aerodynamic
+        acceleration and log-mass consumption are iterated along that path.
+        It is only an SCvx initial reference; the optimiser still enforces and
+        validates its own dynamics and constraints.
+        """
+        steps = np.asarray(dt, dtype=float)
+        n = len(steps)
+        total_time = float(np.sum(steps))
+        if n < 2 or not math.isfinite(total_time) or total_time <= 0.0:
+            raise ValueError("Initial reference grid must contain at least two positive intervals.")
+
+        times = np.cumsum(steps) - 0.5 * steps
+        position0 = np.asarray(state0[:2], dtype=float)
+        velocity0 = np.asarray(state0[2:4], dtype=float)
+        position_f = np.zeros(2, dtype=float)
+        velocity_f = np.array([0.0, TERMINAL_VELOCITY_TARGET], dtype=float)
+        acceleration0 = np.array([0.0, -kata.G], dtype=float)
+        acceleration_f = np.zeros(2, dtype=float)
+
+        # p(t) = c0 + c1*t + ... + c5*t^5, satisfying endpoint p, v and a.
+        coefficients = np.zeros((2, 6), dtype=float)
+        coefficients[:, 0] = position0
+        coefficients[:, 1] = velocity0
+        coefficients[:, 2] = 0.5 * acceleration0
+        t = total_time
+        boundary_matrix = np.array([
+            [t**3, t**4, t**5],
+            [3.0*t**2, 4.0*t**3, 5.0*t**4],
+            [6.0*t, 12.0*t**2, 20.0*t**3],
+        ], dtype=float)
+        for axis in range(2):
+            rhs = np.array([
+                position_f[axis] - (
+                    coefficients[axis, 0]
+                    + coefficients[axis, 1] * t
+                    + coefficients[axis, 2] * t**2
+                ),
+                velocity_f[axis] - (
+                    coefficients[axis, 1]
+                    + 2.0 * coefficients[axis, 2] * t
+                ),
+                acceleration_f[axis] - 2.0 * coefficients[axis, 2],
+            ], dtype=float)
+            coefficients[axis, 3:] = np.linalg.solve(boundary_matrix, rhs)
+
+        reference_position = sum(
+            coefficients[:, power, None] * times**power
+            for power in range(6)
+        )
+        reference_velocity = sum(
+            power * coefficients[:, power, None] * times**(power - 1)
+            for power in range(1, 6)
+        )
+        reference_acceleration = sum(
+            power * (power - 1) * coefficients[:, power, None] * times**(power - 2)
+            for power in range(2, 6)
+        )
+
+        gravity = np.array([0.0, -kata.G], dtype=float)
+        mass0 = max(float(state0[kata.STATE_M]), kata.DRY_MASS)
+        masses = np.full(n, mass0, dtype=float)
+        controls = reference_acceleration - gravity[:, None]
+
+        # Iterate drag/lift and mass using the prescribed reference kinematics.
+        # The plant and guidance share the same aerodynamic force model.
+        for _ in range(8):
+            aero = np.zeros((2, n), dtype=float)
+            for k in range(n):
+                norm = float(np.linalg.norm(controls[:, k]))
+                theta_ref = (
+                    math.atan2(float(controls[1, k]), float(controls[0, k]))
+                    if norm > 1e-5 else float(state0[kata.STATE_THETA])
+                )
+                force = kata.get_aero_forces(
+                    float(reference_velocity[0, k]),
+                    float(reference_velocity[1, k]),
+                    max(0.0, float(reference_position[1, k])),
+                    theta_ref,
+                    float(wind_estimate),
+                )
+                aero[:, k] = force / max(float(masses[k]), kata.DRY_MASS)
+
+            updated_controls = reference_acceleration - gravity[:, None] - aero
+            norms = np.linalg.norm(updated_controls, axis=0)
+            mass_profile = np.empty(n, dtype=float)
+            mass_profile[0] = mass0
+            for k in range(1, n):
+                mass_profile[k] = mass_profile[k - 1] * math.exp(
+                    -float(steps[k - 1]) * float(norms[k - 1])
+                    / (kata.ISP_SEA * kata.G0)
+                )
+            if not np.all(np.isfinite(updated_controls)) or not np.all(np.isfinite(mass_profile)):
+                raise ValueError("Initial SCvx reference became non-finite.")
+            controls = updated_controls
+            masses = np.maximum(kata.DRY_MASS, mass_profile)
+
+        return controls
 
     @staticmethod
     def _reference_directions(
@@ -342,7 +453,12 @@ class GfoldInspiredMPC:
         elapsed_since_last_s: float,
     ) -> dict[str, Any] | None:
         dt, midpoints = self._grid(time_of_flight_s, control_period_s)
-        reference_controls = self._warm_start(midpoints, elapsed_since_last_s)
+        if self.previous_controls is None or self.previous_midpoints is None:
+            reference_controls = self._initial_reference_controls(
+                state0, dt, wind_estimate
+            )
+        else:
+            reference_controls = self._warm_start(midpoints, elapsed_since_last_s)
         last_solution: dict[str, Any] | None = None
         converged = False
 
@@ -376,6 +492,8 @@ class GfoldInspiredMPC:
             self.conic_status_counts[status] = self.conic_status_counts.get(status, 0) + 1
             if status != cp.OPTIMAL:
                 self.conic_failure_count += 1
+                key = f"candidate-reject:conic-{status}:tf={time_of_flight_s:.2f}:scvx={scvx_iteration}"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             self.conic_optimal_count += 1
             nit = int(getattr(problem.solver_stats, "num_iters", 0) or 0)
@@ -397,20 +515,30 @@ class GfoldInspiredMPC:
                 or not np.all(np.isfinite(v_values))
                 or not math.isfinite(objective)
             ):
+                key = "candidate-reject:non-finite-solver-output"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
 
             control_norms = np.linalg.norm(controls, axis=0)
             physical_control_norms = control_norms.copy()
             physical_control_norms[0] /= first_stage_gain
             if np.min(z_values) < math.log(kata.DRY_MASS) - 1e-6:
+                key = "candidate-reject:dry-mass"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             if np.max(control_norms - gamma) > 1e-4:
+                key = "candidate-reject:epigraph-lower"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             # A positive epigraph slack would overstate propellant consumption;
             # the fuel-optimal objective should make gamma = ||u|| numerically.
             if np.max(gamma - control_norms) > 1e-3:
+                key = "candidate-reject:epigraph-tightness"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             if np.max(physical_control_norms - kata.TARGET_MAX_G * kata.G) > 1e-3:
+                key = "candidate-reject:acceleration-cap"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             node_masses = np.exp(z_values[:-1])
             physical_thrust_limits = np.minimum(
@@ -418,18 +546,28 @@ class GfoldInspiredMPC:
                 kata.F_MAX / node_masses,
             )
             if np.max(physical_control_norms - physical_thrust_limits) > 1e-3:
+                key = "candidate-reject:physical-thrust-cap"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             expected_z = math.log(max(float(state0[kata.STATE_M]), kata.DRY_MASS)) - (
                 np.concatenate(([0.0], np.cumsum(dt * physical_control_norms)))
                 / (kata.ISP_SEA * kata.G0)
             )
             if np.max(np.abs(z_values - expected_z)) > 2e-5:
+                key = "candidate-reject:mass-flow"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             if np.min(r_values[1, :]) < -1e-4:
+                key = "candidate-reject:ground-path"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             if np.min(controls[1, :]) < -1e-5:
+                key = "candidate-reject:downward-thrust"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
             if np.max(np.abs(controls[0, :]) - math.tan(kata.MAX_TILT) * controls[1, :]) > 1e-4:
+                key = "candidate-reject:pointing-cone"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
 
             terminal_position_error = float(np.linalg.norm(r_values[:, -1]))
@@ -440,6 +578,8 @@ class GfoldInspiredMPC:
                 terminal_position_error > TERMINAL_POSITION_TOL_M
                 or terminal_velocity_error > TERMINAL_VELOCITY_TOL_M_S
             ):
+                key = "candidate-reject:terminal-residual"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
                 return None
 
             updated_aero = self._reference_aerodynamics(
@@ -462,7 +602,9 @@ class GfoldInspiredMPC:
                         float(dt[0]),
                     )
                 except ValueError:
-                    return None
+                    key = "candidate-reject:first-stage-direction-unreachable"
+                self.status_counts[key] = self.status_counts.get(key, 0) + 1
+                return None
             actuator_gain_residual = abs(updated_gain - first_stage_gain)
 
             last_solution = {
@@ -492,13 +634,21 @@ class GfoldInspiredMPC:
             first_stage_gain = float(updated_gain)
             reference_controls = controls.copy()
 
-        return last_solution if (
-            converged
-            and last_solution is not None
-            and self._slew_is_consistent(
-                last_solution["controls"], float(state0[kata.STATE_THETA]), dt
-            )
-        ) else None
+        if last_solution is None:
+            key = f"candidate-reject:no-feasible-scvx-iterate:tf={time_of_flight_s:.2f}"
+            self.status_counts[key] = self.status_counts.get(key, 0) + 1
+            return None
+        if not converged:
+            key = f"candidate-reject:scvx-not-converged:tf={time_of_flight_s:.2f}"
+            self.status_counts[key] = self.status_counts.get(key, 0) + 1
+            return None
+        if not self._slew_is_consistent(
+            last_solution["controls"], float(state0[kata.STATE_THETA]), dt
+        ):
+            key = "candidate-reject:final-slew-check"
+            self.status_counts[key] = self.status_counts.get(key, 0) + 1
+            return None
+        return last_solution
 
     def _allocate_first_command(
         self,

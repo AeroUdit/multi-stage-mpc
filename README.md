@@ -49,11 +49,11 @@ The epigraph variable \(\gamma_k\) makes integrated thrust-acceleration norm a c
 - A conservative affine upper bound on \(T_{\max}/m\), obtained from the tangent lower bound of \(\exp(-z)\).
 - A convex upward thrust-pointing cone of ±35°.
 - A first-stage attainable-direction cone computed from the plant's rate-saturated first-order gimbal response; later stages retain a local 20°/s direction-rate approximation.
-- A nonnegative-altitude path constraint.
+- A nonnegative-altitude path constraint, evaluated on a 64-node maximum prediction grid.
 - Fixed-time terminal position and velocity constraints.
 - A soft 2,000 kg reserve penalty. The reserve is **not** a hard protected minimum.
 
-The solver searches candidate times at 1.20, 1.35 and 1.50 times the current ballistic time-to-go. The earlier 0.85/1.00/1.15 window was too short for the fixed touchdown-velocity boundary condition in the initial entry case; the first 10-trial diagnostic on that revision had no touchdowns. Each feasible candidate is updated through up to four successive aerodynamic-linearisation passes. Acceptance also requires convergence of the first-interval actuator gain. The first action is applied, then the problem is solved again using a warm start interpolated in elapsed physical time.
+The solver now searches longer candidate times at 2.35, 2.50 and 2.65 times the current ballistic time-to-go. The previous 1.20/1.35/1.50 search band still produced no feasible plan in the 10-trial and six-seed diagnostics. The first SCvx pass now starts from a quintic Hermite coast-to-brake reference that matches the entry state and terminal position/velocity, with aerodynamic acceleration and log-mass iterated along that reference. This avoids linearising around a free-fall trajectory that crosses the ground before the terminal time. Each candidate is updated through up to four successive aerodynamic-linearisation passes and must converge the pointing-rate, aerodynamic-reference and first-interval actuator-gain checks before acceptance. The first action is applied, then the problem is solved again using a physical-time warm start.
 
 ## Wind, actuator and fallback corrections
 
@@ -92,7 +92,7 @@ To reproduce the previous six fixed-seed regression cases:
 python run_kata_monte_carlo.py --seed 20261206 --trial-indices 12,15,31,37,38,40
 \`\`\`
 
-The runner records the source commit, Python/NumPy/SciPy/CVXPY/Matplotlib versions, CLARABEL backend, disturbance assumptions, initial-state distribution, terminal-attitude errors, solver iterations and fallback calls. Completed trial rows are flushed to CSV as the run proceeds. Keep interrupted data and data from different source revisions separate.
+The runner records the checked-out source revision, Python/NumPy/SciPy/CVXPY/Matplotlib versions, CLARABEL backend, disturbance assumptions, initial-state distribution, terminal-attitude errors, solver iterations, detailed candidate-rejection reasons and fallback calls. Completed trial rows are flushed to CSV as the run proceeds. A checkpointed `--resume` mode will be used for the 500-trial batch and will reject a mismatched seed, source revision, settings or trial-index set.
 
 A 500-trial batch should only be started after:
 1. All unit and formulation tests pass.

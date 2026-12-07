@@ -8,7 +8,7 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The L-BFGS-B v5 results in Sections 2–4 are historical baseline data for the legacy controller; they are not evidence about the active G-FOLD-inspired SOCP branch. The active candidate is on the gfold-inspired-guidance branch and has undergone a separate audit. Its first 10-trial run on commit 7e3efa2 produced 0/10 touchdowns. The current branch contains corrections to time-of-flight search, first-stage actuator modelling, terminal vertical-braking assumptions, emergency allocation, and diagnostic reporting. Python validation is green on the latest code revision, but the latest 10-trial diagnostic and six-seed replay have not yet passed. Do not begin the 500-trial dataset.
+**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The L-BFGS-B v5 results in Sections 2–4 are historical baseline data for the legacy controller; they are not evidence about the active G-FOLD-inspired SOCP branch. The active candidate is on the gfold-inspired-guidance branch and has undergone a separate audit. Its first 10-trial run on commit 7e3efa2 produced 0/10 touchdowns. The 2.35/2.50/2.65 time-search and coast-to-brake reference changes are now being screened, but the exact latest 10-trial diagnostic and six-seed replay still must pass all landing and solver gates. Do not begin the 500-trial dataset.
 
 The earlier v5 experiment achieved 10/10 simulated landings, but that result applies only to the old controller and its narrow initial-state distribution. The active SOCP must be judged independently using its own exact commit, full landing criteria, plan/fallback diagnostics, and fixed-seed replay.
 
@@ -846,3 +846,13 @@ These code changes are not evidence of successful landings. The updated unit sui
 ### K.6 Terminal descent-speed envelope consistency
 
 The terminal braking-speed reference previously used full vertical thrust acceleration even when the lateral guidance envelope permitted up to 35 degrees of tilt. This could overestimate the vertical deceleration available to the terminal controller. The reference now multiplies available thrust acceleration by the cosine of the altitude-dependent permitted tilt before applying the braking safety factor. Regression tests check the 100 m handover against the vertical-thrust assumption and verify the touchdown-speed target at ground level.
+
+## Appendix L. Feasibility-seed and horizon correction
+
+The latest completed diagnostic on source revision c5afe6e0d32428684ed96de94169f08f96cf11ec showed 0/10 landings and 0/6 historical seed replays. All guidance-plan attempts selected emergency backup; no SOCP plan passed validation. The 10-trial mean propellant remaining was effectively zero and the simulation reached the 240.2 s time limit without touchdown. This is an unambiguous NO-GO.
+
+The prior first-plan warm start was identically zero thrust. For candidate horizons longer than the ballistic time-to-ground, the reference rollout could pass through the ground early; its altitude was clamped at zero while aerodynamic forces continued to be evaluated on that unphysical below-ground descent. The previous candidate times (1.20, 1.35, 1.50 times ballistic time-to-go) also did not include the longer smooth coast/brake profiles needed under the configured pointing and slew constraints.
+
+The next candidate revision replaces the all-zero initial reference with a quintic Hermite coast-to-brake reference that matches initial position and velocity and the fixed terminal position/velocity. The reference starts with a thrust-free acceleration boundary condition, ends with a gentle terminal acceleration condition, and iterates the aerodynamic acceleration and log-mass profile using the plant's aerodynamic model. It is an initial SCvx reference only; it does not relax the SOCP's physical constraints or landing criteria. The time search is expanded to 2.35, 2.50 and 2.65 times the ballistic estimate and the maximum prediction grid is increased from 36 to 64 intervals.
+
+The revised controller must demonstrate actual SOCP plan acceptance and all 10+6 landing outcomes before being considered for the 500-run study. The earlier 0/10 and 0/6 data remain archived and must not be overwritten or excluded from the research record.
