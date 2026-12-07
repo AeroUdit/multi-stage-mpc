@@ -57,6 +57,7 @@ class GfoldPoweredDescentMPC:
         self.total_nfev = 0
         self.total_nit = 0
         self.status_counts: dict[str, int] = {}
+        self.conic_subproblem_status_counts: dict[str, int] = {}
         self.finite_candidate_count = 0
         self.fallback_count = 0
         self.invalid_candidate_count = 0
@@ -313,13 +314,17 @@ class GfoldPoweredDescentMPC:
                 )
             except Exception as exc:
                 last_status = f"solver_exception:{type(exc).__name__}"
-                self.status_counts[last_status] = self.status_counts.get(last_status, 0) + 1
+                self.conic_subproblem_status_counts[last_status] = (
+                    self.conic_subproblem_status_counts.get(last_status, 0) + 1
+                )
                 return None, last_status, total_iterations
 
             last_status = str(problem.status)
             stats = problem.solver_stats
             total_iterations += int(getattr(stats, "num_iters", 0) or 0)
-            self.status_counts[last_status] = self.status_counts.get(last_status, 0) + 1
+            self.conic_subproblem_status_counts[last_status] = (
+                self.conic_subproblem_status_counts.get(last_status, 0) + 1
+            )
             if problem.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE):
                 return None, last_status, total_iterations
             if any(var.value is None for var in (r, v, u, s, z)):
@@ -524,6 +529,7 @@ class GfoldPoweredDescentMPC:
         if best is None:
             self.last_success = False
             self.last_solution_status = last_status
+            self.status_counts[last_status] = self.status_counts.get(last_status, 0) + 1
             self.fallback_count += 1
             self.invalid_candidate_count += 1
             throttle, tilt = kata.backup_landing_controller(
@@ -532,7 +538,10 @@ class GfoldPoweredDescentMPC:
             return float(throttle), float(tilt)
 
         self.last_success = True
-        self.last_solution_status = "optimal"
+        self.last_solution_status = "optimal_feasible_candidate"
+        self.status_counts[self.last_solution_status] = (
+            self.status_counts.get(self.last_solution_status, 0) + 1
+        )
         self.successful_solves += 1
         self.finite_candidate_count += 1
         self.plan_time_remaining_s = best.flight_time_s
