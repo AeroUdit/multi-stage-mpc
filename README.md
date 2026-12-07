@@ -65,6 +65,8 @@ The solver searches candidate times at 1.20, 1.35 and 1.50 times the current bal
 
 **Emergency backup:** an infeasible or invalid SOCP result invokes a bounded, state-based braking/landing feedback law. It recomputes the command from the current state and wind estimate, clips lateral demand to the available vertical-braking envelope, and does not reuse a stale command or silently default to zero throttle. This is a simulation fallback, not a certified abort system.
 
+**Terminal descent-speed envelope:** the braking-speed reference uses current mass and reduces maximum vertical thrust acceleration by the altitude-dependent thrust-tilt limit. At the 100 m handover it does not assume that the permitted thrust vector is vertical; near touchdown the permitted tilt fades to 5 degrees.
+
 **Ignition trigger:** the ballistic stopping-distance estimate uses the current fuel-limited one-step thrust capability and assumes that the maximum 35° tilt may be needed. It applies a 1.30 stopping-distance multiplier plus a 75 m trigger margin. If the current fuel-limited thrust cannot create positive vertical braking acceleration at the maximum allowed tilt, the trigger fires immediately. This is a conservative heuristic, not a formal reachability guarantee.
 
 **Touchdown acceptance:** mission success now checks all four conditions: \(|x|<2\) m, \(|v_x|<3\) m/s, \(|v_y|<5\) m/s and thrust/body-axis attitude within 5° of vertical. This remains a 2-D attitude proxy; there is no 3-D angular-rate or structural-load state.

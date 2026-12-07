@@ -45,6 +45,48 @@ class WindEstimatorTests(unittest.TestCase):
         self.assertLess(estimator.observe(1.0, -10.0, rng), later_estimate)
 
 
+class DescentEnvelopeTests(unittest.TestCase):
+    def test_descent_speed_envelope_uses_permitted_tilt_at_handover(self) -> None:
+        mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+        altitude = kata.TERMINAL_CONTROL_ALTITUDE
+        permitted_tilt = kata.terminal_attitude_tilt_limit(altitude)
+        available_thrust = kata.max_available_thrust(mass, kata.SIMULATION_DT)
+        vertical_acceleration = (
+            available_thrust / mass * math.cos(permitted_tilt)
+        )
+        safe_net_deceleration = kata.BRAKING_SAFETY_FRACTION * max(
+            0.0, vertical_acceleration - kata.G
+        )
+        expected_speed = min(
+            kata.MAX_REFERENCE_DESCENT_SPEED,
+            math.sqrt(
+                kata.TARGET_TOUCHDOWN_SPEED ** 2
+                + 2.0 * safe_net_deceleration * (altitude - 5.0)
+            ),
+        )
+        actual_speed = abs(kata.target_descent_velocity(altitude, mass))
+        self.assertAlmostEqual(actual_speed, expected_speed, places=10)
+
+        # At handover the permitted 35-degree thrust tilt reduces vertical
+        # braking authority relative to the old vertical-thrust assumption.
+        vertical_only_deceleration = max(
+            0.0, available_thrust / mass - kata.G
+        ) * kata.BRAKING_SAFETY_FRACTION
+        vertical_only_speed = math.sqrt(
+            kata.TARGET_TOUCHDOWN_SPEED ** 2
+            + 2.0 * vertical_only_deceleration * (altitude - 5.0)
+        )
+        self.assertLess(actual_speed, vertical_only_speed)
+
+    def test_descent_speed_envelope_retains_touchdown_target_at_ground(self) -> None:
+        mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+        self.assertAlmostEqual(
+            abs(kata.target_descent_velocity(0.0, mass)),
+            kata.TARGET_TOUCHDOWN_SPEED,
+            places=12,
+        )
+
+
 class ActuatorAllocationTests(unittest.TestCase):
     def test_terminal_allocator_uses_setpoint_while_plant_enforces_slew(self) -> None:
         mass = 40_000.0

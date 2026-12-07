@@ -843,3 +843,7 @@ The Monte Carlo driver now uses the current summary schema consistently when pri
 ### K.5 Validation still required
 
 These code changes are not evidence of successful landings. The updated unit suite, local SOCP test, ten-trial batch and six-seed replay must all complete on the same new commit. A result with any no-touchdown trial, failed touchdown threshold, solver fallback, or accounting inconsistency remains a NO-GO for the 500-trial dataset. Even a passing 10+6 screening battery does not establish a 500-trial reliability rate or validate the simplified 2-D model against a real vehicle.
+
+### K.6 Terminal descent-speed envelope consistency
+
+The terminal braking-speed reference previously used full vertical thrust acceleration even when the lateral guidance envelope permitted up to 35 degrees of tilt. This could overestimate the vertical deceleration available to the terminal controller. The reference now multiplies available thrust acceleration by the cosine of the altitude-dependent permitted tilt before applying the braking safety factor. Regression tests check the 100 m handover against the vertical-thrust assumption and verify the touchdown-speed target at ground level.

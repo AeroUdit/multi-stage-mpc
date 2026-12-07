@@ -370,7 +370,7 @@ def estimate_ballistic_time_to_go(y: float, vy: float) -> float:
 
 
 def target_descent_velocity(altitude: float, mass: Optional[float] = None) -> float:
-    """Return a thrust-aware descent-speed envelope for a soft landing."""
+    """Return a mass- and tilt-aware descent-speed envelope for a soft landing."""
     h = max(0.0, float(altitude))
     vehicle_mass = (
         DRY_MASS + MAIN_FUEL_START + RESERVE_FUEL_START
