@@ -11,6 +11,22 @@ import KATA_Base_Framework_MPC as kata
 from gfold_mpc import GfoldInspiredMPC
 
 
+class IgnitionTriggerTests(unittest.TestCase):
+    def test_ignition_threshold_uses_current_propellant_and_tilt_margin(self) -> None:
+        state = np.array(
+            [0.0, 500.0, 0.0, -50.0,
+             kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START,
+             math.pi / 2.0],
+            dtype=float,
+        )
+        full_fuel_threshold = kata.ignition_threshold(state)
+        state[kata.STATE_M] = kata.DRY_MASS + 1.0
+        near_dry_threshold = kata.ignition_threshold(state)
+        self.assertGreater(near_dry_threshold, full_fuel_threshold)
+        self.assertGreater(full_fuel_threshold, 0.0)
+        self.assertGreater(near_dry_threshold, full_fuel_threshold * 5.0)
+
+
 class WindEstimatorTests(unittest.TestCase):
     def test_wind_measurement_is_delayed_and_filtered(self) -> None:
         estimator = kata.DelayedWindEstimator(
