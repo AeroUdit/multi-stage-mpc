@@ -327,6 +327,7 @@ class GfoldInspiredMPC:
                 mass[j + 1]
                 == mass[j] - dt * gamma[j] / (isp * k.G0),
                 v[:, j + 1] == v[:, j] + dt * total_acceleration,
+                v[1, j + 1] <= 0.0,
                 r[:, j + 1]
                 == r[:, j] + dt * v[:, j]
                 + 0.5 * dt * dt * total_acceleration,
@@ -382,8 +383,21 @@ class GfoldInspiredMPC:
                 svx <= 200.0,
                 svy <= 200.0,
             ]
-            objective = cp.Maximize(
-                mass[n] - 5_000.0 * sx - 2_000.0 * svx - 2_000.0 * svy
+            # Lexicographic approximation: prioritize normalized terminal
+            # landing error by several orders of magnitude, then reduce fuel.
+            # This avoids mixing metres, m/s, and kilograms with arbitrary
+            # dimensional weights.
+            normalized_terminal_error = (
+                sx / k.LANDING_X_TOL
+                + svx / k.LANDING_VX_TOL
+                + svy / k.LANDING_VY_TOL
+            )
+            normalized_fuel_used = (
+                float(state[k.STATE_M]) - mass[n]
+            ) / max(float(state[k.STATE_M]) - k.DRY_MASS, 1.0)
+            objective = cp.Minimize(
+                10_000.0 * normalized_terminal_error
+                + normalized_fuel_used
             )
         else:
             constraints += [
@@ -475,6 +489,8 @@ class GfoldInspiredMPC:
             "midpoint_attitude_allocation": midpoint_angle_error <= math.radians(1.0),
             "gimbal_command_limit": command_angle_error <= math.radians(0.1),
             "nonnegative_altitude": bool(np.all(rv[1, :] >= -1e-2)),
+            "monotone_descent": bool(np.all(np.diff(rv[1, :]) <= 1e-2)),
+            "nonpositive_vertical_velocity": bool(np.all(vv[1, 1:] <= 1e-2)),
             "path_speed": bool(np.max(np.linalg.norm(vv, axis=0)) <= self.maximum_path_speed + 0.1),
             "terminal_position": abs(float(rv[0, -1])) <= (
                 self.terminal_position_tolerance + 0.05
