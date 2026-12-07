@@ -8,13 +8,13 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The v5 candidate passed its same-seed 10-trial diagnostic (10/10) and six fixed-seed regression replays (6/6), but the subsequent independent audit found unresolved perfect-wind-information, terminal actuator allocation/rate-limit, and fallback-safety issues. Two defensive/reporting patches have been committed since v5; the final exact revision must pass the full validation battery after the remaining control-design issues are addressed. Appendix I supersedes the earlier GO decision in Appendix H. Do not begin the replacement 500-trial dataset yet.
+**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The L-BFGS-B v5 results in Sections 2–4 are historical baseline data for the legacy controller; they are not evidence about the active G-FOLD-inspired SOCP branch. The active candidate is on the gfold-inspired-guidance branch and has undergone a separate audit. Its first 10-trial run on commit 7e3efa2 produced 0/10 touchdowns. The current branch contains corrections to time-of-flight search, first-stage actuator modelling, terminal vertical-braking assumptions, emergency allocation, and diagnostic reporting. Python validation is green on the latest code revision, but the latest 10-trial diagnostic and six-seed replay have not yet passed. Do not begin the 500-trial dataset.
 
-The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
+The earlier v5 experiment achieved 10/10 simulated landings, but that result applies only to the old controller and its narrow initial-state distribution. The active SOCP must be judged independently using its own exact commit, full landing criteria, plan/fallback diagnostics, and fixed-seed replay.
 
 This is a decision about the **quality and interpretability of the experiment**, not a claim that the ten simulated landings failed. All ten landings in the original baseline met the configured mission-success criteria.
 
-## 2. Latest 10-trial baseline
+## 2. Historical v5 10-trial baseline (legacy L-BFGS-B controller)
 
 The supplied run used base seed 20261206 and the following narrow initial-condition distributions:
 
@@ -53,7 +53,7 @@ The acceptance criteria were absolute landing offset below 2 m, absolute touchdo
 
 The 10/10 result is a sample estimate, not proof of a 100% underlying success probability. The confidence interval is wide because the sample size is small. The narrow initial-condition distribution must be stated explicitly; this experiment does not test a broad vehicle-entry envelope.
 
-## 3. Optimiser convergence issue
+## 3. Historical L-BFGS-B convergence issue (legacy controller)
 
 ### 3.1 What the 746 flags mean
 
@@ -111,7 +111,7 @@ Inspect `results/kata_mpc_monte_carlo_summary.json`. In addition to the terminat
 
 Do not treat a passing syntax check as proof of solver convergence. The patched-code 10-trial run must be reviewed before starting 500 trials.
 
-## 4. Development issues and how they were handled
+## 4. Historical development issues and mitigations
 
 | Issue encountered | Status | What has been done / what remains |
 |---|---|---|
@@ -143,32 +143,31 @@ These are scope limitations rather than software defects that can be considered 
 
 These limitations should appear in any RSI research description that discusses the scope of the KATA-MPC results.
 
-## 6. What is already in place for a larger experiment
+## 6. Repository tooling and historical validation
 
-The repository includes the controller, a repeatable Monte Carlo driver, dependency declarations, result-writing logic, an ensemble-average trajectory plot, optimiser telemetry, documentation, and automated checks. The latest GitHub Actions workflow completed successfully, including Python syntax checks and solver/plot smoke tests:
+The repository includes the controller, a repeatable Monte Carlo driver, dependency declarations, result-writing logic, an ensemble-average trajectory plot, optimiser telemetry, documentation, and automated checks. The linked run is a historical validation of an earlier controller revision and must not be used as proof that the current SOCP branch is validated:
 
-[Successful GitHub Actions run](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47624624616)
+[Historical Python validation run](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47624624616)
 
-A passing smoke test confirms that the checked code paths execute; it does not establish optimiser convergence across a large trial set or validate the physical model.
+For the current branch, use only the checks linked from the latest commit and its current pull request. A passing unit-test suite confirms software properties; it does not establish landing reliability.
 
-## 7. Go/no-go criteria for the 500-trial run
+## 7. Current go/no-go criteria for the 500-trial run
 
-The 500-run batch should be approved only after the patched-code 10-trial diagnostic satisfies these checks:
+**Current decision: NO-GO.** The active candidate is the G-FOLD-inspired SOCP controller on the gfold-inspired-guidance branch. The first end-to-end 10-trial diagnostic at commit 7e3efa2 produced 0/10 touchdowns and exposed a summary-reporting exception. Subsequent commits repaired the reporting path and added plant/allocator actuator consistency, expanded time-of-flight candidates, vertical-priority emergency allocation, and a tilt-aware terminal braking envelope. Python validation has passed on the latest code revision, but the full 10-trial diagnostic and six historical-seed replay are still required on that revision.
 
-1. All ten trials complete without software exceptions.
-2. The JSON summary records the exact solver configuration and non-empty termination-message counts.
-3. Finite-candidate calls plus fallback calls equal total solver calls; fallback calls are inspected and there are no unexplained malformed candidates, non-finite outputs, or invalid-objective sentinel results.
-4. Iteration-limit exits are materially reduced from the former 60.68% of all solver calls, and abnormal line-search exits are no longer unexplained.
-5. Landing accuracy, touchdown velocities, fuel remaining, and runtime remain acceptable relative to the original 10-trial baseline.
-6. The exact commit, configuration, seed, CSV, JSON summary, and plot are preserved.
+The CI acceptance workflow now requires, for both the 10-trial batch and six historical replay cases:
+1. Exact requested, attempted, and completed trial counts, with no simulation exceptions or unattempted trials.
+2. Every case meets all four touchdown criteria: landing offset below 2 m, horizontal touchdown speed below 3 m/s, vertical touchdown speed below 5 m/s, and touchdown attitude within 5 degrees of vertical.
+3. Positive propellant remaining at touchdown.
+4. No SOCP-to-emergency fallback calls in the qualification set.
+5. Guidance-plan success/fallback accounting and conic-solver optimal/failure accounting reconcile exactly.
+6. CSV, JSON summary, and trajectory artifacts are retained even when a validation gate fails.
 
-The patched configuration is an evidence-based diagnostic change, not a proof of convergence. If the 10-trial results still show a large iteration-limit fraction, unexplained abnormal exits, or any fallback due to invalid optimiser output, do not launch the 500-run batch until that behaviour is understood. A good 10-trial check makes the larger batch appropriate to run; it does not validate the final 500-trial reliability estimate.
-
-**Final decision: GO for 500 trials under the tested configuration.** The patched 10-trial run is complete and met the pre-run diagnostic gate. This authorises the larger numerical experiment; it does not guarantee a 100% outcome or validate a broad entry envelope.
+Do not start 500 trials until the latest commit passes that entire 10+6 gate. If any trial misses a touchdown limit, hits a solver fallback, or has an accounting inconsistency, investigate and rerun only after a documented code correction. Preserve every failure and do not tune the controller during a qualification batch. A passing 10+6 screen is still not a statistical estimate of high reliability; it only qualifies the current candidate for the larger numerical experiment.
 
 ## 8. Expected duration and interpretation of 500 trials
 
-The supplied ten runs took 203.15 seconds, approximately 20.31 seconds per completed trial. At that measured rate, 500 sequential trials would take approximately 10,157 seconds, or 2 hours 49 minutes. Treat this as a planning estimate; actual runtime depends on solver workload and machine performance.
+The 203.15-second ten-run duration recorded in the historical v5 baseline is not a runtime estimate for the active SOCP controller. Measure the current candidate runtime from its completed 10-trial diagnostic before estimating the 500-trial batch duration. Actual runtime will depend on fixed-time solver workload, SCvx iteration count, and machine performance.
 
 If all 500 trials succeed, the sample success rate would be 100%, with a substantially narrower confidence interval than the ten-run result. That claim would still apply only to the tested simulation model, settings, and narrow initial-condition distributions. It would not demonstrate 100% real-world reliability or robustness over an untested entry envelope.
 
