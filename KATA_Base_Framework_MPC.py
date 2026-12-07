@@ -76,6 +76,7 @@ MAX_FLIGHT_TIME = 240.0         # s
 LANDING_X_TOL = 2.0              # m
 LANDING_VX_TOL = 3.0             # m/s
 LANDING_VY_TOL = 5.0             # m/s
+LANDING_ATTITUDE_TOL_DEG = 10.0  # degrees from local vertical; provisional 2-D criterion
 
 # Landing guidance: use a thrust-aware braking envelope instead of a slow
 # low-altitude descent schedule that can demand prolonged propellant use.
@@ -110,6 +111,7 @@ class SimulationResult:
     landing_x: float
     landing_vx: float
     landing_vy: float
+    landing_theta: float
     fuel_remaining: float
     flight_time: float
     final_altitude: float
@@ -812,12 +814,15 @@ def run_single_simulation(
     landing_x = float(state[STATE_X])
     landing_vx = float(state[STATE_VX])
     landing_vy = float(state[STATE_VY])
+    landing_theta = float(state[STATE_THETA])
+    landing_attitude_error_deg = abs(landing_theta - math.pi / 2.0) * 180.0 / math.pi
     fuel_remaining = max(0.0, float(state[STATE_M]) - DRY_MASS)
     success = bool(
         landed
         and abs(landing_x) < LANDING_X_TOL
         and abs(landing_vx) < LANDING_VX_TOL
         and abs(landing_vy) < LANDING_VY_TOL
+        and landing_attitude_error_deg <= LANDING_ATTITUDE_TOL_DEG
     )
 
     trajectory_array = np.asarray(history) if keep_trajectory else None
@@ -829,6 +834,7 @@ def run_single_simulation(
         landing_x=landing_x,
         landing_vx=landing_vx,
         landing_vy=landing_vy,
+        landing_theta=landing_theta,
         fuel_remaining=fuel_remaining,
         flight_time=elapsed,
         final_altitude=float(max(0.0, state[STATE_Y])),
