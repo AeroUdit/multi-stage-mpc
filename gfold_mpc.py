@@ -77,6 +77,58 @@ class GfoldPoweredDescentMPC:
             angles[k] = previous
         return angles
 
+    @staticmethod
+    def _average_actuator_axis(
+        current_tilt: float, commanded_tilt: float, hold_time_s: float
+    ) -> tuple[np.ndarray, float]:
+        """Exact mean thrust axis during a rate-limited ramp and hold."""
+        theta0 = math.pi / 2.0 - float(current_tilt)
+        theta1 = math.pi / 2.0 - float(commanded_tilt)
+        delta = theta1 - theta0
+        omega = kata.MAX_GIMBAL_RATE
+        duration = max(float(hold_time_s), 1e-9)
+        ramp_time = min(duration, abs(delta) / max(omega, 1e-9))
+        if ramp_time <= 1e-12:
+            average = np.array([math.cos(theta0), math.sin(theta0)])
+            return average, math.atan2(float(average[0]), float(average[1]))
+
+        sign = 1.0 if delta >= 0.0 else -1.0
+        theta_end = theta0 + sign * omega * ramp_time
+        ramp_integral = np.array([
+            (math.sin(theta_end) - math.sin(theta0)) / (sign * omega),
+            (math.cos(theta0) - math.cos(theta_end)) / (sign * omega),
+        ])
+        hold_duration = max(0.0, duration - ramp_time)
+        held_axis = np.array([math.cos(theta1), math.sin(theta1)])
+        average = (ramp_integral + hold_duration * held_axis) / duration
+        magnitude = float(np.linalg.norm(average))
+        mean_tilt = math.atan2(float(average[0]), float(average[1]))
+        return average, mean_tilt
+
+    @classmethod
+    def _command_for_average_tilt(
+        cls, current_tilt: float, desired_average_tilt: float, hold_time_s: float
+    ) -> tuple[float, float]:
+        """Invert the actuator ramp so the resultant average thrust direction matches."""
+        rate_span = kata.MAX_GIMBAL_RATE * max(float(hold_time_s), 0.0)
+        lower = max(-kata.MAX_TILT, current_tilt - rate_span)
+        upper = min(kata.MAX_TILT, current_tilt + rate_span)
+        target = float(np.clip(desired_average_tilt, lower, upper))
+        for _ in range(60):
+            middle = 0.5 * (lower + upper)
+            _, achieved = cls._average_actuator_axis(
+                current_tilt, middle, hold_time_s
+            )
+            if achieved < target:
+                lower = middle
+            else:
+                upper = middle
+        command = 0.5 * (lower + upper)
+        average_axis, _ = cls._average_actuator_axis(
+            current_tilt, command, hold_time_s
+        )
+        return command, float(np.linalg.norm(average_axis))
+
     def _initial_reference(
         self,
         state: np.ndarray,
@@ -438,30 +490,13 @@ class GfoldPoweredDescentMPC:
         desired_tilt = float(np.clip(
             desired_tilt, -kata.MAX_TILT, kata.MAX_TILT
         ))
-        # Convert the planned average thrust direction into an actuator target
-        # that produces that average under the 20 deg/s rate limit.
-        average_delta = desired_tilt - current_tilt
-        max_average_delta = (
-            min(kata.MAX_TILT - current_tilt, rate_span)
-            * (1.0 - min(kata.MAX_TILT - current_tilt, rate_span) / (2.0 * rate_span))
-            if average_delta >= 0.0 else
-            min(kata.MAX_TILT + current_tilt, rate_span)
-            * (1.0 - min(kata.MAX_TILT + current_tilt, rate_span) / (2.0 * rate_span))
+        desired_tilt_command, average_axis_magnitude = self._command_for_average_tilt(
+            current_tilt, desired_tilt, hold_time
         )
-        average_delta = float(np.clip(
-            average_delta, -max_average_delta if desired_tilt < current_tilt else 0.0,
-            max_average_delta if desired_tilt >= current_tilt else 0.0
-        ))
-        span = max(rate_span, 1e-9)
-        command_delta = math.copysign(
-            span * (1.0 - math.sqrt(max(0.0, 1.0 - 2.0 * abs(average_delta) / span))),
-            average_delta,
-        ) if abs(average_delta) > 1e-9 else 0.0
-        desired_tilt = float(np.clip(
-            current_tilt + command_delta, -kata.MAX_TILT, kata.MAX_TILT
-        ))
+        if average_axis_magnitude <= 1e-6:
+            return None, "actuator_average_axis_degenerate", total_iterations
         current_mass = max(float(state[kata.STATE_M]), kata.DRY_MASS)
-        requested_thrust = current_mass * first_magnitude
+        requested_thrust = current_mass * first_magnitude / average_axis_magnitude
         available_thrust = kata.max_available_thrust(
             current_mass, kata.SIMULATION_DT
         )
@@ -469,7 +504,7 @@ class GfoldPoweredDescentMPC:
             requested_thrust / max(available_thrust, 1e-9), 0.0, 1.0
         ))
         latest.throttle = throttle
-        latest.tilt = desired_tilt
+        latest.tilt = desired_tilt_command
         return latest, last_status, total_iterations
 
     def solve(
