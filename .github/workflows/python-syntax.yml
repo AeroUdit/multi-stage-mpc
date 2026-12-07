@@ -94,7 +94,17 @@ jobs:
           assert backup_throttle > 0.0
           assert backup_throttle <= 1.0
           assert abs(backup_tilt) <= kata.MAX_TILT
-          print("Rate-limited allocator and vertical-priority backup tests passed.")
+
+          reserve_state = state.copy()
+          reserve_state[kata.STATE_M] = kata.DRY_MASS + kata.RESERVE_FUEL_START
+          assert kata.max_reserve_preserving_thrust(
+              reserve_state[kata.STATE_M], kata.SIMULATION_DT
+          ) == 0.0
+          reserve_throttle, _ = kata.backup_landing_controller(
+              reserve_state, wind_estimate=0.0
+          )
+          assert reserve_throttle == 0.0
+          print("Rate-limited allocator, vertical-priority backup, and hard-reserve tests passed.")
           PY
       - name: Smoke-test MPC termination diagnostics
         run: |
