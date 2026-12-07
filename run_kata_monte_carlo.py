@@ -239,6 +239,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "mass_model": "variable mass with local affine T/m linearization and altitude-frozen Isp per interval",
             "aerodynamic_model": "drag/lift frozen on sequential-convexification reference trajectory",
             "terminal_feasibility": "strict landing bounds first, then minimum-terminal-error relaxation with vehicle/path constraints retained",
+            "function_evaluations": "not exposed by the selected conic solver API; solver iterations and wall time are recorded instead",
             "note": "This adaptation is not the original JPL G-FOLD and has no lossless-convexification/global-optimality guarantee for the nonlinear drag, variable-Isp, and actuator-coupled model.",
         },
         "success_criteria": {
