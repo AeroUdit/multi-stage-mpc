@@ -371,12 +371,12 @@ def build_summary(
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
             "finite_candidate_rate_percent": (
-                100.0 * total_finite_candidates / total_solver_calls
-                if total_solver_calls else None
+                100.0 * total_finite_candidates / total_plan_attempts
+                if total_plan_attempts else None
             ),
             "fallback_rate_percent": (
-                100.0 * total_fallbacks / total_solver_calls
-                if total_solver_calls else None
+                100.0 * total_fallbacks / total_plan_attempts
+                if total_plan_attempts else None
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "solver_backend": "CLARABEL via CVXPY",
