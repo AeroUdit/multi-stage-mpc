@@ -33,7 +33,20 @@ jobs:
             --seed 20261206 \
             --csv results/ci_kata_mpc_monte_carlo.csv \
             --summary results/ci_kata_mpc_monte_carlo_summary.json \
-            --average-figure results/ci_kata_mpc_average_trajectory.png
+            --average-figure results/ci_kata_mpc_average_trajectory.png \
+            --save-trajectories \
+            --trajectory-dir results/ci_kata_mpc_trajectories
+
+      - name: Replay the six baseline failure seeds
+        run: |
+          python run_kata_monte_carlo.py \
+            --seed 20261206 \
+            --trial-indices 12,15,31,37,38,40 \
+            --csv results/ci_failed_seed_replay.csv \
+            --summary results/ci_failed_seed_replay_summary.json \
+            --average-figure results/ci_failed_seed_replay_average.png \
+            --save-trajectories \
+            --trajectory-dir results/ci_failed_seed_trajectories
 
       - name: Validate diagnostic output structure
         run: |
@@ -66,5 +79,10 @@ jobs:
             results/ci_kata_mpc_monte_carlo.csv
             results/ci_kata_mpc_monte_carlo_summary.json
             results/ci_kata_mpc_average_trajectory.png
+            results/ci_kata_mpc_trajectories/*.npz
+            results/ci_failed_seed_replay.csv
+            results/ci_failed_seed_replay_summary.json
+            results/ci_failed_seed_replay_average.png
+            results/ci_failed_seed_trajectories/*.npz
           if-no-files-found: error
           retention-days: 14
