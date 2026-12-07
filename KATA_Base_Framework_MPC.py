@@ -199,11 +199,14 @@ def state_derivative(
     x, y, vx, vy, mass, theta = state
     del x  # position does not enter the instantaneous force model
 
-    if mass <= DRY_MASS + 1e-9:
+    minimum_operating_mass = DRY_MASS + RESERVE_FUEL_START
+    if mass <= minimum_operating_mass + 1e-9:
         thrust = 0.0
         mdot = 0.0
     else:
-        thrust_limit = max_available_thrust(mass, dt)
+        # Treat the reserve as protected propellant at the propulsion-system
+        # boundary, not merely as a soft guidance objective.
+        thrust_limit = max_reserve_preserving_thrust(mass, dt)
         thrust = float(np.clip(throttle, 0.0, 1.0)) * thrust_limit
         isp = get_isp(y)
         mdot = -thrust / (isp * G0)
@@ -231,10 +234,10 @@ def integrate_state(
     """Second-order midpoint integration with dry-mass protection."""
     k1 = state_derivative(state, throttle, tilt_command, dt, wind_x)
     midpoint = state + 0.5 * dt * k1
-    midpoint[STATE_M] = max(DRY_MASS, midpoint[STATE_M])
+    midpoint[STATE_M] = max(DRY_MASS + RESERVE_FUEL_START, midpoint[STATE_M])
     k2 = state_derivative(midpoint, throttle, tilt_command, dt, wind_x)
     updated = state + dt * k2
-    updated[STATE_M] = max(DRY_MASS, updated[STATE_M])
+    updated[STATE_M] = max(DRY_MASS + RESERVE_FUEL_START, updated[STATE_M])
     updated[STATE_THETA] = float(
         np.clip(updated[STATE_THETA], math.pi / 2 - MAX_TILT, math.pi / 2 + MAX_TILT)
     )
