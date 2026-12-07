@@ -104,6 +104,7 @@ jobs:
               reserve_state, wind_estimate=0.0
           )
           assert reserve_throttle == 0.0
+          assert math.isinf(kata.ignition_threshold(reserve_state))
           print("Rate-limited allocator, vertical-priority backup, and hard-reserve tests passed.")
           PY
       - name: Smoke-test MPC termination diagnostics
