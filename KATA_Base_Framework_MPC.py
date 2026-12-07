@@ -541,7 +541,10 @@ def coast_guidance(state: np.ndarray) -> float:
 def ignition_threshold(state: np.ndarray) -> float:
     """Mass-aware vertical braking-distance estimate with a safety margin."""
     mass = max(float(state[STATE_M]), DRY_MASS)
-    thrust_accel = min(F_MAX / mass, TARGET_MAX_G * G)
+    thrust_accel = min(
+        max_reserve_preserving_thrust(mass, SIMULATION_DT) / max(mass, 1.0),
+        TARGET_MAX_G * G,
+    )
     net_deceleration = max(0.5, thrust_accel - G)
     downward_speed = max(0.0, -float(state[STATE_VY]))
     stopping_distance = downward_speed**2 / (2.0 * net_deceleration)
@@ -600,7 +603,7 @@ def allocate_rate_limited_thrust(
     # Least-squares projection onto the one-dimensional achievable thrust
     # direction. Negative thrust is physically unavailable.
     required_thrust_accel = max(0.0, float(np.dot(request, achievable_axis)))
-    available_thrust = max_available_thrust(mass, SIMULATION_DT)
+    available_thrust = max_reserve_preserving_thrust(mass, SIMULATION_DT)
     available_accel = max(0.1, available_thrust / mass)
     throttle = float(np.clip(required_thrust_accel / available_accel, 0.0, 1.0))
     tilt_command = float(np.clip(
