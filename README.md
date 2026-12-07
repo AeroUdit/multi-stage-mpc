@@ -73,7 +73,9 @@ The solver now searches longer candidate times at 2.35, 2.50 and 2.65 times the 
 
 ## Install and run
 
-The 500-trial runner supports deterministic trial-level checkpointing. After each trial CSV row is flushed, an atomic JSON sidecar records the exact experiment signature, cumulative elapsed time, and recorded trial indices. Resume is allowed only when the source revision (including tracked uncommitted changes), software environment, seed, trial indices, solver settings, and output paths exactly match. Each trial has a deterministic derived seed.
+The 500-trial runner supports deterministic trial-level checkpointing and requires a machine-generated GO certificate. The acceptance workflow produces `results/KATA_MPC_500_RUN_GO.json` only after all ten screening trials and all six historical-seed replays pass every landing limit, have no simulation exceptions, and require no emergency-guidance fallback. The runner verifies the certificate against a content fingerprint of the repository; a changed source, dependency, test, or workflow file invalidates it. Obtain the certificate from the successful GitHub Actions diagnostic artifact and place it at `results/KATA_MPC_500_RUN_GO.json` in the exact qualified repository checkout.
+
+After each trial CSV row is flushed, an atomic JSON sidecar records the exact experiment signature, cumulative elapsed time, and recorded trial indices. Resume is allowed only when the source revision, repository fingerprint, software environment, seed, trial indices, solver settings, and output paths exactly match. Each trial has a deterministic derived seed.
 
 **Do not launch the 500-trial command until the latest exact branch commit passes the 10-trial diagnostic and six historical-seed replay. The current decision is NO-GO.**
 

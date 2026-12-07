@@ -4,20 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "KATA_Base_Framework_MPC.py"
-      - "gfold_mpc.py"
-      - "run_kata_monte_carlo.py"
-      - "requirements.txt"
-      - ".github/workflows/mpc-diagnostic.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "KATA_Base_Framework_MPC.py"
-      - "gfold_mpc.py"
-      - "run_kata_monte_carlo.py"
-      - "requirements.txt"
-      - ".github/workflows/mpc-diagnostic.yml"
 
 jobs:
   diagnostic:
@@ -58,6 +46,7 @@ jobs:
             --trajectory-dir results/ci_failed_seed_trajectories
 
       - name: Validate 10-trial and six-seed landing outcomes
+        shell: python {0}
         run: |
           import csv
           import json
@@ -134,12 +123,87 @@ jobs:
 
           print("All diagnostic acceptance checks passed.")
           
+      - name: Generate the 500-trial GO qualification manifest
+        if: success()
+        shell: python {0}
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          import run_kata_monte_carlo as mc
+
+          cases = {
+              "ten_trial": (
+                  Path("results/ci_kata_mpc_monte_carlo_summary.json"),
+                  10,
+              ),
+              "six_seed_replay": (
+                  Path("results/ci_failed_seed_replay_summary.json"),
+                  6,
+              ),
+          }
+
+          acceptance = {}
+          for name, (summary_path, expected) in cases.items():
+              summary = json.loads(summary_path.read_text(encoding="utf-8"))
+              execution = summary["execution"]
+              mission = summary["mission_success"]
+              diagnostics = summary["optimizer_diagnostics"]
+              acceptance[name] = {
+                  "attempted_trials": execution["attempted_trials"],
+                  "completed_trials": execution["completed_trials"],
+                  "successful_trials": mission["successful_trials"],
+                  "simulation_errors": execution["simulation_errors"],
+                  "backup_guidance_calls": diagnostics["fallback_calls"],
+                  "all_touchdown_limits_passed": (
+                      execution["attempted_trials"] == expected
+                      and execution["completed_trials"] == expected
+                      and mission["successful_trials"] == expected
+                      and execution["simulation_errors"] == 0
+                      and diagnostics["fallback_calls"] == 0
+                  ),
+              }
+
+          manifest = {
+              "schema_version": 1,
+              "status": "GO",
+              "code_fingerprint": mc.source_fingerprint(),
+              "source_revision": mc.source_revision(),
+              "qualification": "10 fixed-seed trials plus six historical-seed replays",
+              "acceptance": acceptance,
+              "workflow": {
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "commit_sha": os.environ["GITHUB_SHA"],
+                  "ref": os.environ["GITHUB_REF"],
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "url": (
+                      os.environ["GITHUB_SERVER_URL"]
+                      + "/"
+                      + os.environ["GITHUB_REPOSITORY"]
+                      + "/actions/runs/"
+                      + os.environ["GITHUB_RUN_ID"]
+                  ),
+              },
+          }
+          output = Path("results/KATA_MPC_500_RUN_GO.json")
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+          print("Created GO manifest for fingerprint:", manifest["code_fingerprint"])
+
       - name: Upload diagnostic outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kata-mpc-10-trial-diagnostic
           path: |
+            results/KATA_MPC_500_RUN_GO.json
             results/ci_kata_mpc_monte_carlo.csv
             results/ci_kata_mpc_monte_carlo_summary.json
             results/ci_kata_mpc_monte_carlo_summary.json.checkpoint.json

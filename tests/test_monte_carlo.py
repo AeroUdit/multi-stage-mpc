@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,7 @@ from run_kata_monte_carlo import (
     CSV_FIELDS,
     checkpoint_signature,
     error_row,
+    load_qualification_manifest,
     load_resume_checkpoint,
     trial_seed_for,
     write_checkpoint,
@@ -162,6 +164,53 @@ class MonteCarloResumeTests(unittest.TestCase):
                 self.trial_numbers,
                 self.base_seed,
             )
+
+    def _write_go_manifest(self, fingerprint: str = "fingerprint-abc") -> Path:
+        manifest_path = self.root / "KATA_MPC_500_RUN_GO.json"
+        case = {
+            "attempted_trials": 10,
+            "completed_trials": 10,
+            "successful_trials": 10,
+            "simulation_errors": 0,
+            "backup_guidance_calls": 0,
+            "all_touchdown_limits_passed": True,
+        }
+        six = dict(case)
+        six["attempted_trials"] = 6
+        six["completed_trials"] = 6
+        six["successful_trials"] = 6
+        manifest_path.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "status": "GO",
+                "code_fingerprint": fingerprint,
+                "acceptance": {
+                    "ten_trial": case,
+                    "six_seed_replay": six,
+                },
+                "workflow": {"run_id": "12345"},
+            }),
+            encoding="utf-8",
+        )
+        return manifest_path
+
+    def test_qualification_manifest_accepts_only_matching_full_gate(self) -> None:
+        path = self._write_go_manifest()
+        manifest = load_qualification_manifest(path, "fingerprint-abc")
+        self.assertEqual(manifest["status"], "GO")
+
+    def test_qualification_manifest_rejects_different_code_fingerprint(self) -> None:
+        path = self._write_go_manifest("old-fingerprint")
+        with self.assertRaises(ValueError):
+            load_qualification_manifest(path, "new-fingerprint")
+
+    def test_qualification_manifest_rejects_any_fallback(self) -> None:
+        path = self._write_go_manifest()
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["acceptance"]["ten_trial"]["backup_guidance_calls"] = 1
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_qualification_manifest(path, "fingerprint-abc")
 
     def test_resume_rejects_duplicate_trial_rows(self) -> None:
         write_checkpoint(self.checkpoint_path, self.signature, 10.0)

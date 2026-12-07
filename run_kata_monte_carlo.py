@@ -22,6 +22,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -155,6 +156,110 @@ def metric_summary(values: list[float]) -> dict[str, float | None]:
     }
 
 
+QUALIFICATION_MANIFEST_SCHEMA = 1
+QUALIFICATION_MANIFEST_DEFAULT = "results/KATA_MPC_500_RUN_GO.json"
+
+
+def source_fingerprint() -> str:
+    """Hash repository contents while excluding generated results.
+
+    The fingerprint is intentionally content-based rather than commit-based:
+    a GitHub pull_request workflow checks out a synthetic merge commit, while
+    a researcher will usually run from the feature-branch commit. Identical
+    repository contents must produce the same qualification fingerprint.
+    """
+    root = Path(__file__).resolve().parent
+    try:
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "-z"], cwd=root, stderr=subprocess.DEVNULL
+        ).split(b"\0")
+        untracked = subprocess.check_output(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+        ).split(b"\0")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(
+            "A Git-managed repository is required to calculate the 500-trial qualification fingerprint."
+        ) from exc
+
+    relative_paths = {
+        os.fsdecode(raw_path)
+        for raw_path in tracked + untracked
+        if raw_path
+        and not os.fsdecode(raw_path).replace("\\", "/").startswith("results/")
+    }
+    if not relative_paths:
+        raise RuntimeError("The repository contains no fingerprintable source files.")
+
+    digest = hashlib.sha256()
+    for relative_path in sorted(relative_paths):
+        path = root / relative_path
+        digest.update(relative_path.encode("utf-8"))
+        digest.update(b"\0")
+        if path.is_file():
+            digest.update(path.read_bytes())
+        else:
+            # A tracked source file deleted in the working tree also changes
+            # the fingerprint; it must not be treated as the old version.
+            digest.update(b"<missing>")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def load_qualification_manifest(
+    manifest_path: Path,
+    expected_fingerprint: str,
+) -> dict[str, Any]:
+    """Validate the machine-generated GO certificate before a 500-trial run."""
+    if not manifest_path.is_file():
+        raise ValueError(
+            f"500-trial execution is blocked: qualification manifest not found at {manifest_path}. "
+            "Obtain it from a successful latest-commit 10-trial plus six-seed diagnostic artifact."
+        )
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read qualification manifest {manifest_path}: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("Qualification manifest must contain a JSON object.")
+
+    if manifest.get("schema_version") != QUALIFICATION_MANIFEST_SCHEMA:
+        raise ValueError("Qualification manifest schema version is unsupported.")
+    if manifest.get("status") != "GO":
+        raise ValueError("Qualification manifest does not contain a GO decision.")
+    if manifest.get("code_fingerprint") != expected_fingerprint:
+        raise ValueError(
+            "Qualification manifest belongs to different repository contents. "
+            "Re-run the 10+6 acceptance gate after any source, dependency, test, or workflow change."
+        )
+
+    acceptance = manifest.get("acceptance", {})
+    if not isinstance(acceptance, dict):
+        raise ValueError("Qualification manifest acceptance field must be an object.")
+    expected_cases = {
+        "ten_trial": 10,
+        "six_seed_replay": 6,
+    }
+    for case_name, expected_count in expected_cases.items():
+        case = acceptance.get(case_name, {})
+        if not isinstance(case, dict):
+            raise ValueError(f"Qualification manifest case {case_name} must be an object.")
+        if (
+            case.get("attempted_trials") != expected_count
+            or case.get("completed_trials") != expected_count
+            or case.get("successful_trials") != expected_count
+            or case.get("simulation_errors") != 0
+            or case.get("backup_guidance_calls") != 0
+            or case.get("all_touchdown_limits_passed") is not True
+        ):
+            raise ValueError(
+                f"Qualification manifest failed acceptance requirements for {case_name}."
+            )
+
+    return manifest
+
+
 def source_revision() -> str | None:
     """Return the commit plus a hash of tracked source changes, excluding result outputs."""
     root = Path(__file__).resolve().parent
@@ -184,6 +289,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
     return {
         "controller": "gfold_mpc.py (G-FOLD-inspired successive-convexification SOCP)",
         "source_revision": source_revision(),
+        "source_fingerprint": source_fingerprint(),
         "runtime_environment": {
             "python_version": platform.python_version(),
             "numpy_version": np.__version__,
@@ -827,6 +933,23 @@ def run_experiment(args: argparse.Namespace) -> int:
     )
     requested_trials = len(trial_numbers)
     current_metadata = experiment_metadata(args.seed, requested_trials)
+    qualification_manifest: dict[str, Any] | None = None
+    qualification_manifest_path = Path(args.qualification_manifest)
+    if requested_trials >= 500:
+        try:
+            qualification_manifest = load_qualification_manifest(
+                qualification_manifest_path,
+                current_metadata["source_fingerprint"],
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        qualification_bytes = qualification_manifest_path.read_bytes()
+        current_metadata["qualification_manifest"] = {
+            "path": str(qualification_manifest_path),
+            "sha256": hashlib.sha256(qualification_bytes).hexdigest(),
+            "qualified_source_revision": qualification_manifest.get("source_revision"),
+            "qualification_workflow_run_id": qualification_manifest.get("workflow", {}).get("run_id"),
+        }
     signature = checkpoint_signature(
         current_metadata,
         trial_numbers,
@@ -995,6 +1118,16 @@ def run_experiment(args: argparse.Namespace) -> int:
         "validated_source_revision": current_metadata.get("source_revision"),
         "resume_requires_exact_configuration_match": True,
     }
+    summary["qualification"] = (
+        {
+            "status": "GO",
+            "manifest_file": str(qualification_manifest_path),
+            "code_fingerprint": current_metadata["source_fingerprint"],
+            "workflow": qualification_manifest.get("workflow", {}),
+        }
+        if qualification_manifest is not None else
+        {"status": "NOT_REQUIRED_FOR_SCREENING_RUN"}
+    )
     summary["trajectory_logging"] = {
         "enabled": trajectory_dir is not None,
         "directory": str(trajectory_dir) if trajectory_dir is not None else None,
@@ -1099,6 +1232,11 @@ def parse_args() -> argparse.Namespace:
         "--overwrite",
         action="store_true",
         help="Start a fresh run and overwrite the selected CSV/checkpoint outputs.",
+    )
+    parser.add_argument(
+        "--qualification-manifest",
+        default=QUALIFICATION_MANIFEST_DEFAULT,
+        help="Machine-generated GO manifest required for experiments with 500 or more trials.",
     )
     parser.add_argument("--seed", type=int, default=20261206, help="Base random seed.")
     parser.add_argument("--csv", default="results/kata_mpc_monte_carlo.csv", help="Per-trial CSV path.")
