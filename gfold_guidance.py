@@ -442,7 +442,7 @@ class GfoldInspiredMPC:
             "mass_monotonicity": bool(np.all(np.diff(mv) <= 1e-2)),
             "thrust_magnitude": bool(np.max(thrust_norm) <= self.thrust_margin * k.F_MAX + 10.0),
             "gamma_magnitude": bool(np.max(gv) <= self.thrust_margin * k.F_MAX + 10.0),
-            "acceleration_limit": bool(np.all(gv <= k.TARGET_MAX_G * k.G * mv + 10.0)),
+            "acceleration_limit": bool(np.all(gv <= k.TARGET_MAX_G * k.G * mv[:-1] + 10.0)),
             "pointing_cone": bool(np.max(cone_error) <= 10.0),
             "gamma_nonnegative": bool(np.all(gv >= -1e-5)),
             "thrust_epigraph": gamma_gap <= 100.0,
