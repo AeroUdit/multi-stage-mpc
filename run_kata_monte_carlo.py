@@ -226,6 +226,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "method": "CVXPY disciplined convex SOCP",
             "solver": "CLARABEL",
             "successive_convexification_iterations": gfold_mpc.SCVX_ITERATIONS,
+            "aerodynamic_reference_convergence_tolerance_m_s2": gfold_mpc.SCVX_AERO_CONVERGENCE_TOL_M_S2,
             "objective": "integral thrust-acceleration norm plus small control-smoothing and reserve-shortfall penalties",
             "fuel_model": "convex log-mass dynamics with thrust-acceleration epigraph",
             "time_of_flight_search_factors": [0.85, 1.0, 1.15],
