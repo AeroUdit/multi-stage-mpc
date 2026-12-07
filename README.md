@@ -128,7 +128,7 @@ To reproduce the previous six fixed-seed regression cases:
 python run_kata_monte_carlo.py --seed 20261206 --trial-indices 12,15,31,37,38,40
 \`\`\`
 
-The runner records the checked-out source revision and repository fingerprint, Python/NumPy/SciPy/CVXPY/Matplotlib versions, CLARABEL backend, disturbance assumptions, initial-state distribution, terminal-attitude errors, solver iterations, detailed candidate-rejection reasons and fallback calls. Completed trial rows are flushed to CSV as the run proceeds. The 500-trial mode checks the GO manifest before starting, and `--resume` rejects a changed repository revision/fingerprint, seed, settings, output path or trial-index set.
+The runner records the checked-out source revision and repository fingerprint, Python/NumPy/SciPy/CVXPY/Matplotlib versions, CLARABEL backend, disturbance assumptions, initial-state distribution, terminal-attitude errors, solver iterations, detailed candidate-rejection reasons and fallback calls. Its CSV uses `landing_*` and `touchdown_*` fields only for actual y=0 ground crossings; a time-limited run keeps its last state in separate `terminal_*` fields. Summary touchdown statistics and touchdown histograms use only landed trials, while terminal-state statistics include every completed simulation. Completed trial rows are flushed to CSV as the run proceeds. The 500-trial mode checks the GO manifest before starting, and `--resume` rejects a changed repository revision/fingerprint, seed, settings, output path or trial-index set.
 
 A 500-trial batch should only be started after:
 1. All unit and formulation tests pass.

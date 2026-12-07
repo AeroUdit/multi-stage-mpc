@@ -4,20 +4,99 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from run_kata_monte_carlo import (
     CSV_FIELDS,
+    build_summary,
     checkpoint_signature,
     error_row,
     is_generated_repository_path,
     load_qualification_manifest,
     load_resume_checkpoint,
+    result_to_row,
     trial_seed_for,
     write_checkpoint,
 )
+
+
+class MonteCarloOutcomeReportingTests(unittest.TestCase):
+    @staticmethod
+    def make_result(landed: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            initial_x=4000.0,
+            initial_y=25000.0,
+            initial_vx=-140.0,
+            initial_vy=-90.0,
+            landed=landed,
+            success=False,
+            landing_x=4825.0,
+            landing_vx=-112.0,
+            landing_vy=-365.0,
+            landing_theta=math.pi / 2.0 - math.radians(35.0),
+            fuel_remaining=0.0,
+            flight_time=240.0,
+            final_altitude=0.0 if landed else 1234.0,
+            optimizer_failures=50,
+            optimizer_solve_count=50,
+            optimizer_successful_solves=0,
+            optimizer_total_nfev=0,
+            optimizer_total_nit=0,
+            optimizer_status_counts={"backup": 50},
+            optimizer_finite_candidates=0,
+            optimizer_fallback_count=50,
+            optimizer_invalid_candidates=50,
+            conic_solver_calls=100,
+            conic_solver_optimal_calls=10,
+            conic_solver_failure_calls=90,
+            conic_solver_status_counts={"optimal": 10, "infeasible": 90},
+        )
+
+    def test_non_landed_terminal_state_is_not_recorded_as_touchdown(self) -> None:
+        row = result_to_row(1, 123, self.make_result(landed=False))
+        self.assertEqual(row["landed"], 0)
+        self.assertEqual(row["success"], 0)
+        self.assertEqual(row["landing_x_m"], "")
+        self.assertEqual(row["absolute_landing_offset_m"], "")
+        self.assertEqual(row["touchdown_vx_m_s"], "")
+        self.assertEqual(row["absolute_touchdown_vx_m_s"], "")
+        self.assertEqual(row["touchdown_vy_m_s"], "")
+        self.assertEqual(row["absolute_touchdown_vy_m_s"], "")
+        self.assertEqual(row["landing_theta_rad"], "")
+        self.assertEqual(row["landing_tilt_deg"], "")
+        self.assertEqual(row["terminal_x_m"], 4825.0)
+        self.assertEqual(row["terminal_offset_m"], 4825.0)
+        self.assertEqual(row["terminal_vx_m_s"], -112.0)
+        self.assertEqual(row["terminal_vy_m_s"], -365.0)
+        self.assertAlmostEqual(row["terminal_tilt_deg"], 35.0, places=10)
+        self.assertEqual(row["final_altitude_m"], 1234.0)
+
+    def test_landed_trial_populates_touchdown_and_terminal_metrics(self) -> None:
+        row = result_to_row(1, 123, self.make_result(landed=True))
+        self.assertEqual(row["landed"], 1)
+        self.assertEqual(row["landing_x_m"], 4825.0)
+        self.assertEqual(row["absolute_landing_offset_m"], 4825.0)
+        self.assertEqual(row["touchdown_vx_m_s"], -112.0)
+        self.assertEqual(row["touchdown_vy_m_s"], -365.0)
+        self.assertAlmostEqual(row["landing_tilt_deg"], 35.0, places=10)
+        self.assertEqual(row["terminal_offset_m"], 4825.0)
+
+    def test_no_touchdown_trial_is_excluded_from_landing_metric_means(self) -> None:
+        row = result_to_row(1, 123, self.make_result(landed=False))
+        summary = build_summary([row], 20261206, 1, 1.0)
+        performance = summary["performance_metrics"]
+        terminal = summary["terminal_state_metrics"]
+        self.assertEqual(performance["landing_metric_sample_count"], 0)
+        self.assertIsNone(performance["absolute_landing_offset_m"]["mean"])
+        self.assertIsNone(performance["absolute_touchdown_vx_m_s"]["mean"])
+        self.assertEqual(terminal["terminal_state_sample_count"], 1)
+        self.assertEqual(terminal["absolute_terminal_offset_m"]["mean"], 4825.0)
+        self.assertEqual(terminal["terminal_vy_m_s"]["mean"], -365.0)
+        self.assertAlmostEqual(terminal["terminal_tilt_deg"]["mean"], 35.0, places=10)
 
 
 class MonteCarloResumeTests(unittest.TestCase):

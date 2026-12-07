@@ -50,6 +50,8 @@ CSV_FIELDS = [
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
     "landing_theta_rad", "landing_tilt_deg",
+    "terminal_x_m", "terminal_offset_m",
+    "terminal_vx_m_s", "terminal_vy_m_s", "terminal_theta_rad", "terminal_tilt_deg",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
@@ -84,8 +86,19 @@ def trial_seed_for(base_seed: int, trial_index: int) -> int:
 
 
 def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[str, Any]:
+    """Record touchdown metrics only for actual ground-contact events."""
     initial_fuel = kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
     fuel_remaining = float(result.fuel_remaining)
+    terminal_x = float(result.landing_x)
+    terminal_vx = float(result.landing_vx)
+    terminal_vy = float(result.landing_vy)
+    terminal_theta = float(result.landing_theta)
+    landed = bool(result.landed)
+
+    # run_single_simulation stores the final simulated state in the historical
+    # landing_* result fields even when the time limit expires above ground.
+    # Preserve that state under terminal_* and only populate touchdown fields
+    # when the simulator actually interpolated a y=0 ground crossing.
     return {
         "trial": trial,
         "trial_seed": seed,
@@ -94,16 +107,24 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "initial_altitude_m": float(result.initial_y),
         "initial_vx_m_s": float(result.initial_vx),
         "initial_vy_m_s": float(result.initial_vy),
-        "landed": int(bool(result.landed)),
+        "landed": int(landed),
         "success": int(bool(result.success)),
-        "landing_x_m": float(result.landing_x),
-        "absolute_landing_offset_m": abs(float(result.landing_x)),
-        "touchdown_vx_m_s": float(result.landing_vx),
-        "absolute_touchdown_vx_m_s": abs(float(result.landing_vx)),
-        "touchdown_vy_m_s": float(result.landing_vy),
-        "absolute_touchdown_vy_m_s": abs(float(result.landing_vy)),
-        "landing_theta_rad": float(result.landing_theta),
-        "landing_tilt_deg": abs(math.degrees(float(result.landing_theta) - math.pi / 2.0)),
+        "landing_x_m": terminal_x if landed else "",
+        "absolute_landing_offset_m": abs(terminal_x) if landed else "",
+        "touchdown_vx_m_s": terminal_vx if landed else "",
+        "absolute_touchdown_vx_m_s": abs(terminal_vx) if landed else "",
+        "touchdown_vy_m_s": terminal_vy if landed else "",
+        "absolute_touchdown_vy_m_s": abs(terminal_vy) if landed else "",
+        "landing_theta_rad": terminal_theta if landed else "",
+        "landing_tilt_deg": (
+            abs(math.degrees(terminal_theta - math.pi / 2.0)) if landed else ""
+        ),
+        "terminal_x_m": terminal_x,
+        "terminal_offset_m": abs(terminal_x),
+        "terminal_vx_m_s": terminal_vx,
+        "terminal_vy_m_s": terminal_vy,
+        "terminal_theta_rad": terminal_theta,
+        "terminal_tilt_deg": abs(math.degrees(terminal_theta - math.pi / 2.0)),
         "fuel_remaining_kg": fuel_remaining,
         "fuel_consumed_kg": max(0.0, initial_fuel - fuel_remaining),
         "flight_time_s": float(result.flight_time),
@@ -397,20 +418,19 @@ def build_summary(
 ) -> dict[str, Any]:
     completed = [row for row in rows if row["status"] == "completed"]
     errors = [row for row in rows if row["status"] == "simulation_error"]
+    landed_rows = [
+        row for row in completed if int(row.get("landed", 0) or 0) == 1
+    ]
     n = len(completed)
     attempted = len(rows)
     not_attempted = max(0, requested_runs - attempted)
     successes = sum(int(row["success"]) for row in completed)
-    landed = sum(int(row["landed"]) for row in completed)
-    # Operational success counts simulation exceptions as unsuccessful attempts,
-    # while the conditional metric below describes only completed simulations.
+    landed = len(landed_rows)
     operational_ci = wilson_interval(successes, attempted)
     solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
     total_plan_attempts = sum(int(row["optimizer_solve_count"]) for row in completed)
-    total_successful_plans = sum(
-        int(row["optimizer_successful_solves"]) for row in completed
-    )
+    total_successful_plans = sum(int(row["optimizer_successful_solves"]) for row in completed)
     total_conic_calls = sum(int(row["conic_solver_calls"]) for row in completed)
     total_conic_optimal = sum(int(row["conic_solver_optimal_calls"]) for row in completed)
     total_conic_failures = sum(int(row["conic_solver_failure_calls"]) for row in completed)
@@ -418,9 +438,8 @@ def build_summary(
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
-    total_invalid_candidates = sum(
-        int(row["optimizer_invalid_candidates"]) for row in completed
-    )
+    total_invalid_candidates = sum(int(row["optimizer_invalid_candidates"]) for row in completed)
+
     solver_status_counts: dict[str, int] = {}
     conic_status_counts: dict[str, int] = {}
     for row in completed:
@@ -429,20 +448,29 @@ def build_summary(
         except (TypeError, json.JSONDecodeError):
             run_counts = {}
         for message, count in run_counts.items():
-            solver_status_counts[str(message)] = (
-                solver_status_counts.get(str(message), 0) + int(count)
-            )
+            solver_status_counts[str(message)] = solver_status_counts.get(str(message), 0) + int(count)
         try:
             conic_counts = json.loads(row.get("conic_solver_status_counts") or "{}")
         except (TypeError, json.JSONDecodeError):
             conic_counts = {}
         for status, count in conic_counts.items():
-            conic_status_counts[str(status)] = (
-                conic_status_counts.get(str(status), 0) + int(count)
-            )
+            conic_status_counts[str(status)] = conic_status_counts.get(str(status), 0) + int(count)
 
-    def values(field: str) -> list[float]:
-        return [float(row[field]) for row in completed]
+    def values(
+        field: str, source_rows: list[dict[str, Any]]
+    ) -> list[float]:
+        output: list[float] = []
+        for row in source_rows:
+            value = row.get(field)
+            if value in ("", None):
+                continue
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(numeric):
+                output.append(numeric)
+        return output
 
     ci = wilson_interval(successes, n)
     return {
@@ -478,27 +506,34 @@ def build_summary(
             "not_attempted_trials_excluded_from_both_rates": not_attempted,
         },
         "performance_metrics": {
-            "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
-            "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s")),
-            "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s")),
-            "landing_tilt_deg": metric_summary(values("landing_tilt_deg")),
-            "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg")),
-            "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg")),
-            "flight_time_s": metric_summary(values("flight_time_s")),
+            "landing_metric_sample_count": landed,
+            "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m", landed_rows)),
+            "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s", landed_rows)),
+            "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s", landed_rows)),
+            "landing_tilt_deg": metric_summary(values("landing_tilt_deg", landed_rows)),
+            "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg", completed)),
+            "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg", completed)),
+            "flight_time_s": metric_summary(values("flight_time_s", completed)),
+        },
+        "terminal_state_metrics": {
+            "terminal_state_sample_count": n,
+            "absolute_terminal_offset_m": metric_summary(values("terminal_offset_m", completed)),
+            "terminal_vx_m_s": metric_summary(values("terminal_vx_m_s", completed)),
+            "terminal_vy_m_s": metric_summary(values("terminal_vy_m_s", completed)),
+            "terminal_altitude_m": metric_summary(values("final_altitude_m", completed)),
+            "terminal_tilt_deg": metric_summary(values("terminal_tilt_deg", completed)),
         },
         "optimizer_diagnostics": {
             "total_guidance_plan_attempts": int(total_plan_attempts),
             "successful_guidance_plans": int(total_successful_plans),
             "guidance_plan_success_rate_percent": (
-                100.0 * total_successful_plans / total_plan_attempts
-                if total_plan_attempts else None
+                100.0 * total_successful_plans / total_plan_attempts if total_plan_attempts else None
             ),
             "total_conic_solver_calls": int(total_conic_calls),
             "optimal_conic_solver_calls": int(total_conic_optimal),
             "failed_conic_solver_calls": int(total_conic_failures),
             "conic_solver_optimal_rate_percent": (
-                100.0 * total_conic_optimal / total_conic_calls
-                if total_conic_calls else None
+                100.0 * total_conic_optimal / total_conic_calls if total_conic_calls else None
             ),
             "conic_solver_status_counts": dict(sorted(conic_status_counts.items())),
             "total_nonconvergence_flags": int(sum(solver_flags)),
@@ -511,21 +546,20 @@ def build_summary(
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
             "finite_candidate_rate_percent": (
-                100.0 * total_finite_candidates / total_plan_attempts
-                if total_plan_attempts else None
+                100.0 * total_finite_candidates / total_plan_attempts if total_plan_attempts else None
             ),
             "fallback_rate_percent": (
-                100.0 * total_fallbacks / total_plan_attempts
-                if total_plan_attempts else None
+                100.0 * total_fallbacks / total_plan_attempts if total_plan_attempts else None
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "solver_backend": "CLARABEL via CVXPY",
             "note": (
                 "Guidance-plan attempts and individual CLARABEL conic solves are reported separately. "
-                "A guidance plan is successful only if the SOCP solution passes terminal, physical-thrust, "
-                "log-mass, path and direction-slew checks and the aerodynamic-reference residual is "
-                "within tolerance. Failed conic statuses are counted individually; a fallback count "
-                "means no acceptable plan was found and state-based emergency guidance was selected."
+                "Only actual y=0 ground-crossing events contribute touchdown metrics; non-landed cases "
+                "are reported under terminal_state_metrics. A plan is successful only after terminal, "
+                "physical-thrust, log-mass, path, slew, aerodynamic-reference and actuator-gain checks. "
+                "Failed conic statuses are counted individually; fallback calls mean no acceptable plan "
+                "was found and state-based emergency guidance was selected."
             ),
         },
         "simulation_errors": [
@@ -539,131 +573,12 @@ def build_summary(
         ],
         "interpretation_warning": (
             "The primary operational success rate uses all attempted trials; simulation errors "
-            "count as unsuccessful operational outcomes. A separate conditional success rate is "
-            "reported for completed simulations only. Trials not attempted after interruption are "
-            "excluded from both denominators. These are simulation results, not flight validation."
+            "count as unsuccessful operational outcomes. Touchdown metrics include only actual ground "
+            "crossings, while terminal-state metrics include every completed simulation. Trials not "
+            "attempted after interruption are excluded from both reliability denominators. These are "
+            "simulation results, not flight validation."
         ),
     }
-
-
-def checkpoint_signature(
-    metadata: dict[str, Any],
-    trial_numbers: list[int],
-    save_trajectories: bool,
-    trajectory_dir: Path | None,
-    csv_path: Path,
-    summary_path: Path,
-    average_figure_path: Path,
-    save_histograms: bool,
-    histogram_path: Path,
-) -> dict[str, Any]:
-    """Fields that must match exactly before a Monte Carlo checkpoint can resume."""
-    return {
-        "experiment": metadata,
-        "trial_indices": list(trial_numbers),
-        "save_trajectories": bool(save_trajectories),
-        "trajectory_dir": str(trajectory_dir) if trajectory_dir is not None else None,
-        "output_paths": {
-            "csv": str(csv_path),
-            "summary": str(summary_path),
-            "average_figure": str(average_figure_path),
-            "histograms_enabled": bool(save_histograms),
-            "histogram_figure": str(histogram_path),
-        },
-    }
-
-
-def write_checkpoint(
-    checkpoint_path: Path,
-    signature: dict[str, Any],
-    elapsed_wall_time_s: float,
-    completed_trial_indices: set[int] | list[int] | tuple[int, ...] = (),
-) -> None:
-    """Atomically persist experiment identity, completed rows and elapsed time."""
-    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "signature": signature,
-        "elapsed_wall_time_s": max(0.0, float(elapsed_wall_time_s)),
-        "completed_trial_indices": sorted(int(index) for index in completed_trial_indices),
-    }
-    temporary_path = checkpoint_path.with_name(checkpoint_path.name + ".tmp")
-    temporary_path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary_path.replace(checkpoint_path)
-
-
-def load_resume_checkpoint(
-    csv_path: Path,
-    checkpoint_path: Path,
-    signature: dict[str, Any],
-    trial_numbers: list[int],
-    base_seed: int,
-) -> tuple[list[dict[str, Any]], set[int], float]:
-    """Load and strictly validate an interrupted run before appending more trials."""
-    payload: dict[str, Any] | None = None
-    if checkpoint_path.exists():
-        try:
-            payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Cannot read Monte Carlo checkpoint {checkpoint_path}: {exc}") from exc
-        if payload.get("signature") != signature:
-            raise ValueError(
-                "Checkpoint settings do not match this run. Refusing to mix source "
-                "revisions, random seeds, solver settings, or trial-index sets."
-            )
-    elif csv_path.exists():
-        raise ValueError(
-            f"Existing CSV {csv_path} has no matching checkpoint. "
-            "Do not resume an unverified results file."
-        )
-
-    elapsed = float(payload.get("elapsed_wall_time_s", 0.0)) if payload else 0.0
-    checkpoint_trials = set(
-        int(index) for index in (payload.get("completed_trial_indices", []) if payload else [])
-    )
-    if not csv_path.exists():
-        if checkpoint_trials:
-            raise ValueError(
-                "Checkpoint says completed trials exist, but the CSV is missing. "
-                "Refusing to restart and lose recorded results."
-            )
-        return [], set(), elapsed
-
-    rows: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    expected_trials = set(trial_numbers)
-    with csv_path.open("r", newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames != CSV_FIELDS:
-            raise ValueError("Existing Monte Carlo CSV has an unexpected column schema.")
-        for row in reader:
-            try:
-                trial = int(row["trial"])
-                seed = int(row["trial_seed"])
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError("Existing Monte Carlo CSV contains an invalid trial identifier.") from exc
-            if trial not in expected_trials:
-                raise ValueError(f"Checkpoint CSV contains unexpected trial index {trial}.")
-            if trial in seen:
-                raise ValueError(f"Checkpoint CSV contains duplicate trial index {trial}.")
-            if seed != trial_seed_for(base_seed, trial - 1):
-                raise ValueError(f"Trial {trial} has a seed inconsistent with base seed {base_seed}.")
-            if row.get("status") not in {"completed", "simulation_error"}:
-                raise ValueError(f"Trial {trial} has an unknown status {row.get('status')!r}.")
-            seen.add(trial)
-            rows.append(row)
-
-    # A crash can occur after the CSV row is flushed but before the checkpoint
-    # is updated. A valid CSV superset is recoverable; a checkpoint superset
-    # means rows are missing and must not be silently discarded.
-    if not checkpoint_trials.issubset(seen):
-        missing = sorted(checkpoint_trials - seen)
-        raise ValueError(f"Checkpoint CSV is missing previously completed trials: {missing}")
-    order = {trial: index for index, trial in enumerate(trial_numbers)}
-    rows.sort(key=lambda row: order[int(row["trial"])])
-    return rows, seen, elapsed
 
 
 def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
@@ -676,14 +591,17 @@ def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
             "python -m pip install matplotlib"
         ) from exc
 
-    completed = [row for row in rows if row["status"] == "completed"]
-    if not completed:
-        print("No completed trials; histograms were not generated.")
+    landed_rows = [
+        row for row in rows
+        if row.get("status") == "completed" and int(row.get("landed", 0) or 0) == 1
+    ]
+    if not landed_rows:
+        print("No actual ground-contact events; touchdown histograms were not generated.")
         return
 
-    offsets = [float(row["absolute_landing_offset_m"]) for row in completed]
-    vxs = [float(row["absolute_touchdown_vx_m_s"]) for row in completed]
-    vys = [float(row["absolute_touchdown_vy_m_s"]) for row in completed]
+    offsets = [float(row["absolute_landing_offset_m"]) for row in landed_rows]
+    vxs = [float(row["absolute_touchdown_vx_m_s"]) for row in landed_rows]
+    vys = [float(row["absolute_touchdown_vy_m_s"]) for row in landed_rows]
 
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
     axes[0].hist(offsets, bins=25)
@@ -746,9 +664,10 @@ def save_average_trajectory_plot(
     progress = np.linspace(0.0, 1.0, 301)
     resampled_paths = []
     for path in valid_paths:
-        # The simulator records the exact initial state and the interpolated
-        # ground-contact state. The final integration interval can be shorter,
-        # so normalized progress is used for ensemble alignment.
+        # The endpoint is an interpolated ground-contact state for landed
+        # trials, but is the last simulated state for time-limited failures.
+        # Normalized progress aligns differing durations without relabelling
+        # those terminal states as touchdown locations.
         individual_progress = np.linspace(0.0, 1.0, path.shape[0])
         resampled = np.column_stack([
             np.interp(progress, individual_progress, path[:, column])
@@ -775,6 +694,7 @@ def save_average_trajectory_plot(
     success_data = summary["mission_success"]
     optimizer_data = summary["optimizer_diagnostics"]
     performance = summary["performance_metrics"]
+    terminal_metrics = summary["terminal_state_metrics"]
     interval = success_data["wilson_95_percent_confidence_interval_percent"]
     interval_text = (
         f"{interval[0]:.2f}%–{interval[1]:.2f}%"
@@ -783,6 +703,10 @@ def save_average_trajectory_plot(
 
     def metric_line(label: str, key: str, unit: str) -> str:
         value = performance[key]["mean"]
+        return f"{label}: {'n/a' if value is None else f'{value:.3f}'} {unit}".rstrip()
+
+    def terminal_metric_line(label: str, key: str, unit: str) -> str:
+        value = terminal_metrics[key]["mean"]
         return f"{label}: {'n/a' if value is None else f'{value:.3f}'} {unit}".rstrip()
 
     fig, axes = plt.subplots(3, 2, figsize=(15, 15))
@@ -805,10 +729,11 @@ def save_average_trajectory_plot(
     )
     ax.plot(mean_x, mean_altitude, linewidth=2.2, label="Ensemble mean path")
     ax.scatter([0.0], [0.0], marker="x", s=90, linewidths=2, label="Landing pad")
-    landing_offsets = [
-        float(row["landing_x_m"])
-        for row in rows if row.get("status") == "completed"
+    landing_rows = [
+        row for row in rows
+        if row.get("status") == "completed" and int(row.get("landed", 0) or 0) == 1
     ]
+    landing_offsets = [float(row["landing_x_m"]) for row in landing_rows]
     if landing_offsets:
         ax.scatter(
             landing_offsets,
@@ -884,7 +809,8 @@ def save_average_trajectory_plot(
     ax = axes[2, 1]
     ax.axis("off")
     text_lines = [
-        f"Completed trials: {summary['execution']['completed_trials']}",
+        f"Completed simulations: {summary['execution']['completed_trials']}",
+        f"Actual touchdowns: {performance.get('landing_metric_sample_count', len(landing_rows))}",
         f"Successful landings: {success_data['successful_trials']}",
         f"Mission success: {success_data['probability_percent']:.2f}%"
         if success_data["probability_percent"] is not None else "Mission success: n/a",
@@ -896,6 +822,13 @@ def save_average_trajectory_plot(
         metric_line("Mean fuel consumed", "fuel_consumed_kg", "kg"),
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
         metric_line("Mean flight duration", "flight_time_s", "s"),
+        "",
+        "Terminal state (all completed simulations)",
+        terminal_metric_line("Mean |terminal offset|", "absolute_terminal_offset_m", "m"),
+        terminal_metric_line("Mean terminal vx", "terminal_vx_m_s", "m/s"),
+        terminal_metric_line("Mean terminal vy", "terminal_vy_m_s", "m/s"),
+        terminal_metric_line("Mean terminal altitude", "terminal_altitude_m", "m"),
+        terminal_metric_line("Mean terminal tilt", "terminal_tilt_deg", "deg"),
         "",
         f"Guidance-plan success: {optimizer_data['successful_guidance_plans']}/{optimizer_data['total_guidance_plan_attempts']}",
         f"Plan success rate: {'n/a' if optimizer_data['guidance_plan_success_rate_percent'] is None else f'{optimizer_data['guidance_plan_success_rate_percent']:.2f}%'}",
@@ -1086,12 +1019,22 @@ def run_experiment(args: argparse.Namespace) -> int:
                         "SUCCESS" if result.success else
                         "LANDED - OUTSIDE LIMITS" if result.landed else "NO TOUCHDOWN"
                     )
+                    if result.landed:
+                        outcome_metrics = (
+                            f"touchdown x={result.landing_x:8.3f} m  "
+                            f"Vx={result.landing_vx:7.3f} m/s  "
+                            f"Vy={result.landing_vy:7.3f} m/s"
+                        )
+                    else:
+                        outcome_metrics = (
+                            f"terminal x={result.landing_x:8.3f} m  "
+                            f"h={result.final_altitude:7.2f} m  "
+                            f"Vx={result.landing_vx:7.3f} m/s  "
+                            f"Vy={result.landing_vy:7.3f} m/s"
+                        )
                     print(
                         f"Trial {trial:>4}/{args.runs}: {outcome:<26} "
-                        f"offset={abs(result.landing_x):8.3f} m  "
-                        f"|Vx|={abs(result.landing_vx):7.3f} m/s  "
-                        f"|Vy|={abs(result.landing_vy):7.3f} m/s  "
-                        f"tilt={abs(math.degrees(result.landing_theta - math.pi / 2.0)):5.2f} deg  "
+                        f"{outcome_metrics}  "
                         f"solver flags={result.optimizer_failures:3d}  "
                         f"({time.perf_counter() - trial_start:.1f} s)"
                     )
