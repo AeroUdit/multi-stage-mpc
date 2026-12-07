@@ -8,7 +8,7 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: GO to start a new 500-trial Monte Carlo dataset using controller revision b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc.** This revision passed the same-seed 10-trial diagnostic (10/10 successes; 95% Wilson interval 72.25%–100%) and replayed all six original failure seeds successfully (6/6). The six replay cases are a regression test, not six additional independent trials. This GO decision authorizes a new data-collection run under the documented narrow initial-condition distribution; it does not establish a 100% underlying success probability or flight readiness. Preserve the earlier 43-trial baseline and keep its results separate from the new controller revision. Appendix H records the validation evidence and the exact run configuration.
+**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The v5 candidate passed its same-seed 10-trial diagnostic (10/10) and six fixed-seed regression replays (6/6), but the subsequent independent audit found unresolved perfect-wind-information, terminal actuator allocation/rate-limit, and fallback-safety issues. Two defensive/reporting patches have been committed since v5; the final exact revision must pass the full validation battery after the remaining control-design issues are addressed. Appendix I supersedes the earlier GO decision in Appendix H. Do not begin the replacement 500-trial dataset yet.
 
 The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
 
@@ -137,7 +137,7 @@ These are scope limitations rather than software defects that can be considered 
 - Wind is a stochastic horizontal disturbance; the MPC treats the current estimate as constant over each prediction horizon.
 - Predicted horizontal impact location uses ballistic extrapolation beyond the prediction horizon.
 - The vertical braking-speed envelope is an approximation.
-- Below 60 m, terminal feedback control takes over; the final descent is not governed by the MPC optimiser.
+- In the latest v5 candidate, terminal feedback control takes over below 1,000 m; the final approach is not governed by the MPC optimiser. The terminal law's interaction with pointing and slew-rate limits remains under audit.
 - Entry-state variation in the current experiment is narrow and must not be described as a general rocket entry envelope.
 - The study is a numerical simulation and does not constitute real-vehicle or flight validation.
 
