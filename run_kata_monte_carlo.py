@@ -656,13 +656,13 @@ def save_average_trajectory_plot(
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
         metric_line("Mean flight duration", "flight_time_s", "s"),
         "",
-        f"Solver non-convergence flags: {optimizer_data['total_nonconvergence_flags']}",
+        f"Failed guidance replans: {optimizer_data['total_nonconvergence_flags']}",
         f"Finite candidate calls: {optimizer_data.get('finite_candidate_calls', 0)}",
         f"Fallback command calls: {optimizer_data.get('fallback_calls', 0)}",
-        f"Trials with solver flags: {optimizer_data['trials_with_one_or_more_flags']}",
-        f"Mean flags per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
+        f"Trials with one or more failed replans: {optimizer_data['trials_with_one_or_more_flags']}",
+        f"Mean failed replans per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
         if optimizer_data["mean_flags_per_completed_trial"] is not None
-        else "Mean flags per trial: n/a",
+        else "Mean failed replans per trial: n/a",
         "",
         f"Mean final altitude: {np.mean([float(r['final_altitude_m']) for r in rows if r.get('status') == 'completed']):.3f} m"
         if any(r.get("status") == "completed" for r in rows)
