@@ -263,10 +263,9 @@ class GfoldPoweredDescentMPC:
                     s[k] <= max_accel,
                 ])
 
-            # The first thrust vector is aligned with the currently measured
-            # thrust axis. Later directions obey a locally convexified slew
-            # constraint. Each iteration re-linearises atan2 about the last
-            # candidate; the exact direction changes are checked afterwards.
+            # The first thrust vector represents the rate-limited average
+            # direction over one command hold. Later directions obey a locally
+            # convexified slew constraint; exact angles are checked afterwards.
             first_ref = u_reference[:, 0]
             first_norm2 = max(float(np.dot(first_ref, first_ref)), 1e-5)
             first_angle = math.atan2(float(first_ref[0]), float(first_ref[1]))
@@ -403,8 +402,7 @@ class GfoldPoweredDescentMPC:
             u_reference = uv.copy()
             r_ref, v_ref = rv.copy(), vv.copy()
             mass_theta_ref = np.column_stack([
-                np.exp(zv), np.r_[math.pi / 2.0 - current_tilt,
-                                  np.arctan2(uv[1], uv[0])]
+                np.exp(zv), math.pi / 2.0 - np.r_[current_tilt, angles]
             ])
             if math.isfinite(previous_objective) and abs(
                 previous_objective - float(problem.value)
