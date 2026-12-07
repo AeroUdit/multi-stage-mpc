@@ -51,14 +51,16 @@ jobs:
           assert max(descent_speeds) <= kata.MAX_REFERENCE_DESCENT_SPEED
           assert kata.TERMINAL_CONTROL_ALTITUDE == 250.0
           assert kata.TERMINAL_VERTICAL_GAIN >= 3.0
-          profile_times = [
-              kata.terminal_time_to_go(
-                  height, kata.target_descent_velocity(height, mass), mass
-              )
-              for height in heights
-          ]
-          assert all(value > 0.0 and math.isfinite(value) for value in profile_times)
-          assert all(a <= b + 1e-9 for a, b in zip(profile_times, profile_times[1:]))
+          assert kata.terminal_lateral_acceleration(10.0, 0.0) < 0.0
+          assert kata.terminal_lateral_acceleration(0.0, 1.0) < 0.0
+          assert kata.terminal_lateral_acceleration(-10.0, 0.0) > 0.0
+          terminal_throttle, terminal_tilt = kata.terminal_landing_controller(
+              np.array([5.0, 100.0, 0.5, -4.0, mass - 5000.0, math.pi / 2.0]),
+              wind_estimate=5.0,
+          )
+          assert 0.0 <= terminal_throttle <= 1.0
+          assert abs(terminal_tilt) <= kata.MAX_TILT
+          assert math.isfinite(terminal_throttle) and math.isfinite(terminal_tilt)
           print("MPC solver, braking-envelope, and finite-time terminal-guidance smoke tests passed.")
           print("Descent-speed reference:", dict(zip(heights, descent_speeds)))
           print("Termination messages:", controller.status_counts)
