@@ -58,7 +58,7 @@ jobs:
               for height in heights
           ]
           assert all(value > 0.0 and math.isfinite(value) for value in profile_times)
-          assert all(a >= b - 1e-9 for a, b in zip(profile_times, profile_times[1:]))
+          assert all(a <= b + 1e-9 for a, b in zip(profile_times, profile_times[1:]))
           print("MPC solver, braking-envelope, and finite-time terminal-guidance smoke tests passed.")
           print("Descent-speed reference:", dict(zip(heights, descent_speeds)))
           print("Termination messages:", controller.status_counts)
