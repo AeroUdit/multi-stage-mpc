@@ -682,13 +682,22 @@ def run_single_simulation(
     mass = DRY_MASS + total_fuel
     state = np.array([x, y, vx, vy, mass, math.pi / 2.0], dtype=float)
 
-    controller = PoweredDescentMPC()
+    # Import at runtime to avoid a circular import: the convex guidance module
+    # receives this plant module and uses its shared physics functions/constants.
+    from gfold_guidance import GfoldInspiredMPC
+
+    controller = GfoldInspiredMPC(sys.modules[__name__])
     ignited = False
+    fallback_active = False
     throttle_command = 0.0
     tilt_command = 0.0
     next_mpc_update = 0.0
     wind_x = float(rng.normal(0.0, WIND_STD))
+    wind_estimate = wind_x + float(rng.normal(0.0, WIND_SENSOR_STD))
     optimizer_failures = 0
+    wind_error_sq_sum = 0.0
+    wind_error_max = 0.0
+    wind_error_samples = 0
     elapsed = 0.0
     # Include the exact initial state so ensemble trajectories share a common start.
     history: list[np.ndarray] = [state.copy()] if keep_trajectory else []
@@ -720,16 +729,47 @@ def run_single_simulation(
             throttle_command = 0.0
             tilt_command = coast_guidance(observed)
         elif observed[STATE_Y] <= TERMINAL_CONTROL_ALTITUDE:
-            throttle_command, tilt_command = terminal_landing_controller(observed, wind_x)
+            throttle_command, tilt_command = terminal_landing_controller(
+                observed, wind_estimate
+            )
+            fallback_active = False
         elif elapsed + 1e-9 >= next_mpc_update:
-            throttle_command, tilt_command = controller.solve(observed, wind_x)
-            if not controller.last_success:
+            try:
+                throttle_command, tilt_command = controller.solve(
+                    observed, wind_estimate, elapsed
+                )
+            except Exception:
+                # A solver/programming exception must not leave a zero-thrust
+                # command latched. Invoke the bounded backup immediately.
+                throttle_command, tilt_command = backup_guidance_controller(
+                    observed, wind_estimate, SIMULATION_DT
+                )
+                controller.fallback_count += 1
+                controller.invalid_candidate_count += 1
+                controller.last_success = False
+            fallback_active = not controller.last_success
+            if fallback_active:
                 optimizer_failures += 1
             next_mpc_update = elapsed + mpc_update_interval_for_altitude(
                 observed[STATE_Y]
             )
+        elif fallback_active:
+            # Recompute backup feedback on every plant step until the next
+            # convex solve; do not hold a stale command for the whole update interval.
+            throttle_command, tilt_command = backup_guidance_controller(
+                observed, wind_estimate, SIMULATION_DT
+            )
 
         wind_x = update_wind(wind_x, SIMULATION_DT, rng)
+        wind_measurement = wind_x + float(rng.normal(0.0, WIND_SENSOR_STD))
+        wind_estimate = update_wind_estimate(
+            wind_estimate, wind_measurement, SIMULATION_DT
+        )
+        wind_error = wind_estimate - wind_x
+        wind_error_sq_sum += wind_error * wind_error
+        wind_error_max = max(wind_error_max, abs(wind_error))
+        wind_error_samples += 1
+
         previous_state = state.copy()
         state = integrate_state(
             state,
@@ -792,6 +832,11 @@ def run_single_simulation(
         optimizer_finite_candidates=controller.finite_candidate_count,
         optimizer_fallback_count=controller.fallback_count,
         optimizer_invalid_candidates=controller.invalid_candidate_count,
+        wind_estimation_rmse=(
+            math.sqrt(wind_error_sq_sum / wind_error_samples)
+            if wind_error_samples else 0.0
+        ),
+        wind_estimation_max_abs_error=wind_error_max,
         trajectory=trajectory_array,
     )
 
