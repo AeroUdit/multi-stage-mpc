@@ -71,6 +71,8 @@ class GfoldInspiredMPC:
 
         # Names retained for compatibility with the Monte Carlo result schema.
         self.last_success = False
+        self.active_acceleration = 0.0
+        self.active_tilt_command = 0.0
         self.solve_count = 0
         self.successful_solves = 0
         self.total_nfev = 0
@@ -431,6 +433,33 @@ class GfoldInspiredMPC:
         ))
         return throttle, float(np.clip(tilt_command, -kata.MAX_TILT, kata.MAX_TILT))
 
+    def track_command(
+        self,
+        observed_state: np.ndarray,
+        wind_estimate: float,
+    ) -> tuple[float, float]:
+        """Track the active acceleration plan while compensating for mass change.
+
+        The optimiser's decision variable is thrust acceleration, not throttle
+        fraction. Recompute throttle from current mass every simulation step so
+        a held acceleration plan does not turn into an unintended thrust-
+        acceleration ramp as propellant is consumed.
+        """
+        state = np.asarray(observed_state, dtype=float)
+        if not self.last_success:
+            return kata.emergency_guidance_controller(
+                state, float(wind_estimate), kata.SIMULATION_DT
+            )
+        mass = max(float(state[kata.STATE_M]), kata.DRY_MASS)
+        available_thrust = kata.max_available_thrust(mass, kata.SIMULATION_DT)
+        available_acceleration = available_thrust / mass
+        throttle = float(np.clip(
+            self.active_acceleration / max(available_acceleration, 1e-6),
+            0.0,
+            1.0,
+        ))
+        return throttle, self.active_tilt_command
+
     def solve(
         self,
         observed_state: np.ndarray,
@@ -511,6 +540,8 @@ class GfoldInspiredMPC:
 
             self.previous_controls = controls.copy()
             self.previous_midpoints = np.asarray(selected["midpoints"], dtype=float).copy()
+            self.active_acceleration = float(np.linalg.norm(controls[:, 0]))
+            self.active_tilt_command = float(command[1])
             self.remaining_plan_time_s = float(selected["time_of_flight"])
             self.last_objective = float(selected["objective"])
             self.last_terminal_position_error_m = float(selected["terminal_position_error"])
