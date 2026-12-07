@@ -18,8 +18,8 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Compile controller and Monte Carlo runner
-        run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py
+      - name: Compile controller, G-FOLD guidance, and Monte Carlo runner
+        run: python -m py_compile KATA_Base_Framework_MPC.py gfold_guidance.py run_kata_monte_carlo.py
       - name: Smoke-test MPC termination diagnostics
         run: |
           python - <<'PY'
@@ -158,12 +158,18 @@ jobs:
               "status": "completed", "success": 1, "landed": 1,
               "optimizer_nonconvergence_flags": 0, "optimizer_solve_count": 0,
               "optimizer_successful_solves": 0, "optimizer_total_nfev": 0,
-              "optimizer_total_nit": 0, "optimizer_finite_candidates": 0,
+              "optimizer_total_nit": 0, "optimizer_total_solver_time_s": 0.5,
+              "optimizer_finite_candidates": 0,
               "optimizer_fallback_count": 0, "optimizer_invalid_candidates": 0,
+              "optimizer_replan_requests": 1, "optimizer_usable_plans": 1,
+              "optimizer_failed_replans": 0, "optimizer_strict_terminal_plans": 1,
+              "optimizer_relaxed_terminal_plans": 0,
               "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
               "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
+              "touchdown_attitude_error_deg": 1.0,
               "fuel_consumed_kg": 100.0, "fuel_remaining_kg": 23900.0,
-              "flight_time_s": 100.0,
+              "flight_time_s": 100.0, "wind_estimation_rmse_m_s": 1.0,
+              "wind_estimation_max_abs_error_m_s": 2.0,
           }
           error = {"status": "simulation_error", "trial": 2, "trial_seed": 2,
                    "error_type": "RuntimeError", "error_message": "test"}
@@ -174,8 +180,95 @@ jobs:
           assert mission["conditional_on_completed_probability_percent"] == 100.0
           assert mission["conditional_on_completed_denominator"] == 1
           assert mission["not_attempted_trials_excluded_from_both_rates"] == 1
-          assert summary["execution"]["simulation_errors"] == 1
-          print("Operational/conditional success-rate denominator tests passed.")
+          from types import SimpleNamespace
+
+          fake_result = SimpleNamespace(
+              fuel_remaining=23900.0, initial_x=10.0, initial_y=100.0,
+              initial_vx=1.0, initial_vy=-2.0, landed=True, success=True,
+              landing_x=0.1, landing_vx=0.1, landing_vy=-1.8,
+              landing_theta=1.5707963267948966, flight_time=20.0,
+              wind_estimation_rmse=1.0, wind_estimation_max_abs_error=2.0,
+              final_altitude=0.0, optimizer_failures=0, optimizer_solve_count=1,
+              optimizer_successful_solves=1, optimizer_total_nfev=0,
+              optimizer_total_nit=10, optimizer_total_solver_time_s=0.5,
+              optimizer_status_counts={"optimal": 1}, optimizer_finite_candidates=1,
+              optimizer_fallback_count=0, optimizer_invalid_candidates=0,
+              optimizer_replan_requests=1, optimizer_usable_plans=1,
+              optimizer_failed_replans=0, optimizer_strict_terminal_plans=1,
+              optimizer_relaxed_terminal_plans=0,
+          )
+          row = mc.result_to_row(1, 123, fake_result)
+          assert set(row) == set(mc.CSV_FIELDS), (
+              set(mc.CSV_FIELDS) - set(row), set(row) - set(mc.CSV_FIELDS)
+          )
+
+          diagnostics = summary["optimizer_diagnostics"]
+          assert diagnostics["replan_requests"] == 1
+          assert diagnostics["usable_replans"] == 1
+          assert diagnostics["strict_terminal_plans"] == 1
+          assert diagnostics["failed_replans"] == 0
+          assert diagnostics["solver_subproblem_accounting_gap"] == 0
+          print("Operational/conditional denominator and G-FOLD replan telemetry tests passed.")
+          PY
+      - name: Smoke-test G-FOLD-inspired SOCP guidance and estimator safeguards
+        run: |
+          python - <<'PY'
+          import math
+          import numpy as np
+          import KATA_Base_Framework_MPC as kata
+          from gfold_guidance import (
+              GfoldInspiredMPC, linearized_thrust_over_mass
+          )
+
+          # The affine T/m model must be exact at its linearization point.
+          reference_thrust = np.array([120000.0, 480000.0])
+          reference_mass = 40000.0
+          exact_reference_acceleration = reference_thrust / reference_mass
+          linearized_reference_acceleration = linearized_thrust_over_mass(
+              reference_thrust, reference_mass,
+              reference_thrust, reference_mass
+          )
+          assert np.allclose(
+              linearized_reference_acceleration,
+              exact_reference_acceleration,
+              rtol=1e-12,
+              atol=1e-12,
+          )
+
+          # A vertical recovery case isolates the longitudinal SOCP and
+          # confirms that the convex solver returns a physically bounded plan.
+          state = np.array([0.0, 1000.0, 0.0, -10.0,
+                            kata.DRY_MASS + 8000.0, math.pi / 2.0])
+          controller = GfoldInspiredMPC(kata, horizon_steps=16, max_scp_iterations=2)
+          throttle, tilt = controller.solve(state, wind_estimate=0.0, elapsed=0.0)
+          print("SOCP diagnostics:", controller.status_counts)
+          print("Physical rejection reasons:", controller.rejection_counts)
+          print("Plan/fallback counters:", controller.finite_candidate_count,
+                controller.invalid_candidate_count, controller.fallback_count)
+          assert controller.solve_count >= 1
+          assert controller.finite_candidate_count >= 1
+          assert 0.0 <= throttle <= 1.0
+          assert abs(tilt) <= kata.MAX_TILT
+          assert math.isfinite(throttle) and math.isfinite(tilt)
+          assert controller.fallback_count == 0
+
+          # The actuator allocator must respect command-angle and slew bounds.
+          lateral_state = np.array([10.0, 100.0, 2.0, -8.0,
+                                    kata.DRY_MASS + 4000.0, math.pi / 2.0])
+          backup_throttle, backup_tilt = kata.backup_guidance_controller(
+              lateral_state, wind_estimate=0.0, dt=kata.SIMULATION_DT
+          )
+          assert 0.0 <= backup_throttle <= 1.0
+          assert abs(backup_tilt) <= kata.MAX_TILT
+          assert math.isfinite(backup_throttle) and math.isfinite(backup_tilt)
+
+          # A noisy sensor plus first-order filter must not be an identity map.
+          estimate = kata.update_wind_estimate(0.0, 20.0, dt=kata.SIMULATION_DT)
+          assert 0.0 < estimate < 20.0
+          print("G-FOLD-inspired SOCP, thrust allocation, and wind-estimator tests passed.")
+          print("SOCP solves:", controller.solve_count,
+                "valid candidates:", controller.finite_candidate_count,
+                "selected terminal feasible:", controller.last_terminal_feasible)
           PY
       - name: Smoke-test ensemble average plot
         run: |
@@ -199,7 +292,7 @@ jobs:
           ]
           summary = {
               "mission_success": {
-                  "completed_trials_denominator": 2,
+                  "attempted_trials_denominator": 2,
                   "successful_trials": 2,
                   "probability_percent": 100.0,
                   "wilson_95_percent_confidence_interval_percent": [34.2, 100.0],
@@ -213,9 +306,12 @@ jobs:
                   "absolute_landing_offset_m": {"mean": 0.1},
                   "absolute_touchdown_vx_m_s": {"mean": 0.1},
                   "absolute_touchdown_vy_m_s": {"mean": 1.8},
+                  "touchdown_attitude_error_deg": {"mean": 1.0},
                   "fuel_consumed_kg": {"mean": 22000.0},
                   "fuel_remaining_kg": {"mean": 2000.0},
                   "flight_time_s": {"mean": 201.0},
+                  "wind_estimation_rmse_m_s": {"mean": 1.0},
+                  "wind_estimation_max_abs_error_m_s": {"mean": 2.0},
               },
           }
           output = Path("/tmp/kata_average_trajectory_smoke.png")

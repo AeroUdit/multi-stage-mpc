@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import scipy
+import cvxpy
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
@@ -45,12 +46,18 @@ CSV_FIELDS = [
     "landing_x_m", "absolute_landing_offset_m",
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
+    "touchdown_attitude_error_deg",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
+    "wind_estimation_rmse_m_s", "wind_estimation_max_abs_error_m_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
-    "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
+    "optimizer_total_nfev", "optimizer_total_nit", "optimizer_total_solver_time_s",
+    "optimizer_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
+    "optimizer_replan_requests", "optimizer_usable_plans",
+    "optimizer_failed_replans", "optimizer_strict_terminal_plans",
+    "optimizer_relaxed_terminal_plans",
     "error_type", "error_message",
 ]
 
@@ -95,19 +102,30 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "absolute_touchdown_vx_m_s": abs(float(result.landing_vx)),
         "touchdown_vy_m_s": float(result.landing_vy),
         "absolute_touchdown_vy_m_s": abs(float(result.landing_vy)),
+        "touchdown_attitude_error_deg": abs(
+            float(result.landing_theta) - math.pi / 2.0
+        ) * 180.0 / math.pi,
         "fuel_remaining_kg": fuel_remaining,
         "fuel_consumed_kg": max(0.0, initial_fuel - fuel_remaining),
         "flight_time_s": float(result.flight_time),
+        "wind_estimation_rmse_m_s": float(result.wind_estimation_rmse),
+        "wind_estimation_max_abs_error_m_s": float(result.wind_estimation_max_abs_error),
         "final_altitude_m": float(result.final_altitude),
         "optimizer_nonconvergence_flags": int(result.optimizer_failures),
         "optimizer_solve_count": int(result.optimizer_solve_count),
         "optimizer_successful_solves": int(result.optimizer_successful_solves),
         "optimizer_total_nfev": int(result.optimizer_total_nfev),
         "optimizer_total_nit": int(result.optimizer_total_nit),
+        "optimizer_total_solver_time_s": float(result.optimizer_total_solver_time_s),
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
         "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
+        "optimizer_replan_requests": int(result.optimizer_replan_requests),
+        "optimizer_usable_plans": int(result.optimizer_usable_plans),
+        "optimizer_failed_replans": int(result.optimizer_failed_replans),
+        "optimizer_strict_terminal_plans": int(result.optimizer_strict_terminal_plans),
+        "optimizer_relaxed_terminal_plans": int(result.optimizer_relaxed_terminal_plans),
         "error_type": "",
         "error_message": "",
     }
@@ -166,6 +184,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "numpy_version": np.__version__,
             "scipy_version": scipy.__version__,
             "matplotlib_version": matplotlib.__version__,
+            "cvxpy_version": cvxpy.__version__,
         },
         "driver": "run_kata_monte_carlo.py",
         "base_random_seed": base_seed,
@@ -179,6 +198,9 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
         "disturbances": {
             "wind_stationary_std_m_s": kata.WIND_STD,
             "wind_correlation_time_s": kata.WIND_CORRELATION_TIME,
+            "wind_observation_model": "noisy scalar wind sensor plus first-order low-pass estimate",
+            "wind_sensor_measurement_std_m_s": kata.WIND_SENSOR_STD,
+            "wind_estimator_time_constant_s": kata.WIND_ESTIMATOR_TIME_CONSTANT,
             "sensor_position_std_m": kata.SENSOR_POSITION_STD,
             "sensor_velocity_std_m_s": kata.SENSOR_VELOCITY_STD,
         },
@@ -190,32 +212,41 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "control_blocks": kata.MPC_CONTROL_COUNT,
         },
         "guidance_configuration": {
-            "terminal_control_altitude_m": kata.TERMINAL_CONTROL_ALTITUDE,
+            "terminal_control_handover": "none; SOCP planner remains active to ground contact",
             "target_touchdown_speed_m_s": kata.TARGET_TOUCHDOWN_SPEED,
             "maximum_reference_descent_speed_m_s": kata.MAX_REFERENCE_DESCENT_SPEED,
-            "braking_safety_fraction": kata.BRAKING_SAFETY_FRACTION,
-            "terminal_vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
-            "terminal_horizontal_position_coefficient": kata.TERMINAL_HORIZONTAL_POSITION_COEFFICIENT,
-            "terminal_horizontal_velocity_coefficient": kata.TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT,
-            "terminal_lateral_guidance": "proportional-derivative position/velocity feedback",
-            "terminal_aerodynamic_force_compensation": True,
-            "fuel_burn_cost_weight": kata.FUEL_BURN_COST_WEIGHT,
-            "fuel_reserve_cost_weight": kata.FUEL_RESERVE_COST_WEIGHT,
+            "braking_safety_fraction_backup_only": kata.BRAKING_SAFETY_FRACTION,
+            "backup_terminal_vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
+            "backup_lateral_position_coefficient": kata.TERMINAL_HORIZONTAL_POSITION_COEFFICIENT,
+            "backup_lateral_velocity_coefficient": kata.TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT,
+            "backup_lateral_authority_fraction": 0.20,
             "reserve_is_soft_target": True,
+            "touchdown_attitude_error_limit_deg": kata.LANDING_ATTITUDE_TOL_DEG,
         },
         "optimizer_configuration": {
-            "method": "L-BFGS-B",
-            "maxiter": kata.MPC_OPTIMIZER_MAXITER,
-            "ftol": kata.MPC_OPTIMIZER_FTOL,
-            "gtol": kata.MPC_OPTIMIZER_GTOL,
-            "eps": kata.MPC_OPTIMIZER_EPS,
-            "maxls": kata.MPC_OPTIMIZER_MAXLS,
-            "jacobian": "SciPy forward finite differences (jac=None)",
+            "method": "G-FOLD-inspired sequential convex programming (SOCP)",
+            "convex_model": "CVXPY with CLARABEL when available; SCS fallback",
+            "minimum_horizon_intervals": 16,
+            "horizon_mesh": "adaptive; number of intervals increases to keep each first control interval no longer than the selected replanning interval",
+            "successive_convexification_iterations": 2,
+            "replanning_interval_schedule_s": {"above_5000m": 3.0, "1000m_to_5000m": 1.5, "below_1000m": 1.0},
+            "maximum_path_speed_m_s": 250.0,
+            "initial_time_of_flight_search_multipliers": [1.35, 1.65, 1.95],
+            "thrust_margin_fraction": 0.98,
+            "glideslope_half_angle_deg": 10.0,
+            "terminal_guidance": "SOCP planner through touchdown; actuator-aware state-feedback only on solver fallback",
+            "wind_estimation": "noisy sensor measurement, first-order filtered; true plant wind is not passed to guidance",
+            "mass_model": "variable mass with local affine T/m linearization and altitude-frozen Isp per interval",
+            "aerodynamic_model": "drag/lift frozen on sequential-convexification reference trajectory",
+            "terminal_feasibility": "strict landing bounds first, then minimum-terminal-error relaxation with vehicle/path constraints retained",
+            "function_evaluations": "not exposed by the selected conic solver API; solver iterations and wall time are recorded instead",
+            "note": "This adaptation is not the original JPL G-FOLD and has no lossless-convexification/global-optimality guarantee for the nonlinear drag, variable-Isp, and actuator-coupled model.",
         },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
             "absolute_touchdown_vx_m_s_less_than": kata.LANDING_VX_TOL,
             "absolute_touchdown_vy_m_s_less_than": kata.LANDING_VY_TOL,
+            "touchdown_attitude_error_deg_less_than_or_equal_to": kata.LANDING_ATTITUDE_TOL_DEG,
         },
         "scope_note": (
             "The entry-state distributions above are the narrow variations currently "
@@ -237,18 +268,38 @@ def build_summary(
     # Operational success counts simulation exceptions as unsuccessful attempts,
     # while the conditional metric below describes only completed simulations.
     operational_ci = wilson_interval(successes, attempted)
-    solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
+    # Failed replans are flight-level events. Conic subproblem status and
+    # candidate validity are counted separately because one replan can solve
+    # several time-of-flight candidates plus SCP refinements.
+    solver_flags = [int(row["optimizer_failed_replans"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
     total_solver_calls = sum(int(row["optimizer_solve_count"]) for row in completed)
     total_successful_solver_calls = sum(
         int(row["optimizer_successful_solves"]) for row in completed
     )
-    total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
+    total_replan_requests = sum(int(row["optimizer_replan_requests"]) for row in completed)
+    total_usable_plans = sum(int(row["optimizer_usable_plans"]) for row in completed)
+    total_failed_replans = sum(int(row["optimizer_failed_replans"]) for row in completed)
+    total_strict_terminal_plans = sum(
+        int(row["optimizer_strict_terminal_plans"]) for row in completed
+    )
+    total_relaxed_terminal_plans = sum(
+        int(row["optimizer_relaxed_terminal_plans"]) for row in completed
+    )
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
+    total_solver_time_s = sum(
+        float(row["optimizer_total_solver_time_s"]) for row in completed
+    )
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
     total_invalid_candidates = sum(
         int(row["optimizer_invalid_candidates"]) for row in completed
+    )
+    total_nonoptimal_subproblems = max(
+        0, total_solver_calls - total_successful_solver_calls
+    )
+    total_solver_subproblems_accounted = (
+        total_finite_candidates + total_invalid_candidates
     )
     solver_status_counts: dict[str, int] = {}
     for row in completed:
@@ -301,40 +352,70 @@ def build_summary(
             "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
             "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s")),
             "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s")),
+            "touchdown_attitude_error_deg": metric_summary(values("touchdown_attitude_error_deg")),
+            "wind_estimation_rmse_m_s": metric_summary(values("wind_estimation_rmse_m_s")),
+            "wind_estimation_max_abs_error_m_s": metric_summary(values("wind_estimation_max_abs_error_m_s")),
             "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg")),
             "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg")),
             "flight_time_s": metric_summary(values("flight_time_s")),
         },
         "optimizer_diagnostics": {
+            "replan_requests": int(total_replan_requests),
+            "usable_replans": int(total_usable_plans),
+            "failed_replans": int(total_failed_replans),
+            "replan_success_rate_percent": (
+                100.0 * total_usable_plans / total_replan_requests
+                if total_replan_requests else None
+            ),
+            "strict_terminal_plans": int(total_strict_terminal_plans),
+            "relaxed_terminal_plans": int(total_relaxed_terminal_plans),
             "total_solver_calls": int(total_solver_calls),
             "successful_solver_calls": int(total_successful_solver_calls),
-            "solver_calls_with_success_false": int(sum(solver_flags)),
-            "solver_success_rate_percent": (
+            "solver_calls_with_success_false": int(total_nonoptimal_subproblems),
+            "exact_optimal_status_rate_percent": (
                 100.0 * total_successful_solver_calls / total_solver_calls
                 if total_solver_calls else None
             ),
-            "total_nonconvergence_flags": int(sum(solver_flags)),
+            "total_nonconvergence_flags": int(total_failed_replans),
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
-            "total_function_evaluations": int(total_nfev),
+            "total_function_evaluations": None,
+            "function_evaluation_count_available": False,
             "total_optimizer_iterations": int(total_nit),
+            "total_solver_time_s": float(total_solver_time_s),
+            "mean_solver_time_per_subproblem_s": (
+                total_solver_time_s / total_solver_calls if total_solver_calls else None
+            ),
+            "mean_solver_time_per_replan_s": (
+                total_solver_time_s / total_replan_requests if total_replan_requests else None
+            ),
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
+            "solver_subproblems_accounted": int(total_solver_subproblems_accounted),
+            "solver_subproblem_accounting_gap": int(
+                total_solver_calls - total_solver_subproblems_accounted
+            ),
             "finite_candidate_rate_percent": (
                 100.0 * total_finite_candidates / total_solver_calls
                 if total_solver_calls else None
             ),
-            "fallback_rate_percent": (
-                100.0 * total_fallbacks / total_solver_calls
+            "invalid_candidate_rate_percent": (
+                100.0 * total_invalid_candidates / total_solver_calls
                 if total_solver_calls else None
+            ),
+            "fallback_rate_percent": (
+                100.0 * total_fallbacks / total_replan_requests
+                if total_replan_requests else None
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
             "note": (
-                "Solver success, valid candidate availability, fallback use, and mission outcome "
-                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
-                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+                "A replan request may evaluate multiple conic subproblems. Replan failure, "
+                "solver status, physical candidate acceptance, and terminal relaxation are "
+                "reported separately. Fallback calls are a subset of failed replans. A relaxed "
+                "terminal plan is usable for continuation but does not mean its predicted landing "
+                "meets the mission acceptance bounds."
             ),
         },
         "simulation_errors": [
@@ -573,7 +654,7 @@ def save_average_trajectory_plot(
     ax = axes[2, 1]
     ax.axis("off")
     text_lines = [
-        f"Completed trials: {success_data['completed_trials_denominator']}",
+        f"Attempted trials: {success_data['attempted_trials_denominator']}",
         f"Successful landings: {success_data['successful_trials']}",
         f"Mission success: {success_data['probability_percent']:.2f}%"
         if success_data["probability_percent"] is not None else "Mission success: n/a",
@@ -582,17 +663,19 @@ def save_average_trajectory_plot(
         metric_line("Mean |landing offset|", "absolute_landing_offset_m", "m"),
         metric_line("Mean |touchdown vx|", "absolute_touchdown_vx_m_s", "m/s"),
         metric_line("Mean |touchdown vy|", "absolute_touchdown_vy_m_s", "m/s"),
+        metric_line("Mean touchdown attitude error", "touchdown_attitude_error_deg", "deg"),
+        metric_line("Wind estimation RMSE", "wind_estimation_rmse_m_s", "m/s"),
         metric_line("Mean fuel consumed", "fuel_consumed_kg", "kg"),
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
         metric_line("Mean flight duration", "flight_time_s", "s"),
         "",
-        f"Solver non-convergence flags: {optimizer_data['total_nonconvergence_flags']}",
+        f"Failed guidance replans: {optimizer_data['total_nonconvergence_flags']}",
         f"Finite candidate calls: {optimizer_data.get('finite_candidate_calls', 0)}",
         f"Fallback command calls: {optimizer_data.get('fallback_calls', 0)}",
-        f"Trials with solver flags: {optimizer_data['trials_with_one_or_more_flags']}",
-        f"Mean flags per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
+        f"Trials with one or more failed replans: {optimizer_data['trials_with_one_or_more_flags']}",
+        f"Mean failed replans per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
         if optimizer_data["mean_flags_per_completed_trial"] is not None
-        else "Mean flags per trial: n/a",
+        else "Mean failed replans per trial: n/a",
         "",
         f"Mean final altitude: {np.mean([float(r['final_altitude_m']) for r in rows if r.get('status') == 'completed']):.3f} m"
         if any(r.get("status") == "completed" for r in rows)
@@ -752,23 +835,26 @@ def run_experiment(args: argparse.Namespace) -> int:
         print(
             f"Mission success probability: {success['probability_percent']:.2f}% "
             f"(95% Wilson CI: {low:.2f}%–{high:.2f}%; "
-            f"n={success['completed_trials_denominator']})"
+            f"n={success['attempted_trials_denominator']})"
         )
     print(f"Completed trials: {summary['execution']['completed_trials']}")
     print(f"Simulation errors: {summary['execution']['simulation_errors']}")
     print(
-        "Trials with optimiser non-convergence flags: "
+        "Trials with one or more failed guidance replans: "
         f"{summary['optimizer_diagnostics']['trials_with_one_or_more_flags']}"
     )
-    print(f"Total optimiser non-convergence flags: {summary['optimizer_diagnostics']['total_nonconvergence_flags']}")
-    print("Solver termination messages:")
+    print(f"Failed replans: {summary['optimizer_diagnostics']['failed_replans']}")
+    print(f"Strict terminal plans: {summary['optimizer_diagnostics']['strict_terminal_plans']}")
+    print(f"Relaxed terminal plans: {summary['optimizer_diagnostics']['relaxed_terminal_plans']}")
+    print(f"Conic subproblem accounting gap: {summary['optimizer_diagnostics']['solver_subproblem_accounting_gap']}")
+    print("Conic solver status counts:")
     for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
         print(f"  {count:>6}  {message}")
     print(
-        "Solver success rate: "
-        f"{summary['optimizer_diagnostics']['solver_success_rate_percent']:.2f}%"
-        if summary["optimizer_diagnostics"]["solver_success_rate_percent"] is not None
-        else "Solver success rate: n/a"
+        "Exact OPTIMAL conic status rate: "
+        f"{summary['optimizer_diagnostics']['exact_optimal_status_rate_percent']:.2f}%"
+        if summary["optimizer_diagnostics"]["exact_optimal_status_rate_percent"] is not None
+        else "Exact OPTIMAL conic status rate: n/a"
     )
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
