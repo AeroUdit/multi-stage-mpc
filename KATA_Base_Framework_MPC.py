@@ -45,8 +45,10 @@ TARGET_MAX_G = 4.5
 MAX_TILT_DEG = 35.0
 MAX_GIMBAL_RATE_DEG_S = 20.0
 
-WIND_STD = 15.0                 # horizontal wind velocity standard deviation (m/s)
+WIND_STD = 15.0                 # true horizontal wind stationary standard deviation (m/s)
 WIND_CORRELATION_TIME = 5.0     # s, Ornstein-Uhlenbeck gust correlation time
+WIND_SENSOR_STD = 5.0           # m/s, assumed noisy wind-sensor measurement uncertainty
+WIND_ESTIMATOR_TIME_CONSTANT = 1.0  # s, first-order wind estimate filter time constant
 SENSOR_POSITION_STD = 0.5       # m
 SENSOR_VELOCITY_STD = 0.05      # m/s
 
@@ -122,6 +124,8 @@ class SimulationResult:
     optimizer_finite_candidates: int
     optimizer_fallback_count: int
     optimizer_invalid_candidates: int
+    wind_estimation_rmse: float
+    wind_estimation_max_abs_error: float
     trajectory: Optional[np.ndarray] = None
 
 
@@ -555,36 +559,105 @@ def terminal_lateral_acceleration(x: float, vx: float) -> float:
     )
 
 
+def actuator_aware_thrust_allocator(
+    state: np.ndarray,
+    desired_ax: float,
+    desired_ay: float,
+    wind_estimate: float,
+    dt: float = SIMULATION_DT,
+    lateral_authority_fraction: float = 0.35,
+) -> tuple[float, float]:
+    """Allocate a requested inertial acceleration inside real actuator limits.
+
+    Vertical braking is prioritized when lateral demand conflicts with the
+    thrust cone. Throttle is computed along the thrust direction the rate-limited
+    vehicle can actually produce over this integration step, not the unclipped
+    requested direction.
+    """
+    _, y, vx, vy, mass, theta = np.asarray(state, dtype=float)
+    mass_safe = max(float(mass), 1.0)
+    aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
+    available_thrust = max_available_thrust(mass_safe, dt)
+    available_accel = max(0.0, available_thrust / mass_safe)
+    max_net_deceleration = max(0.0, available_accel - G)
+
+    required_ax = float(desired_ax) - float(aero[0]) / mass_safe
+    required_ay = G + float(desired_ay) - float(aero[1]) / mass_safe
+
+    # Keep lateral demand from consuming the majority of vertical braking
+    # authority when the requested acceleration vector is infeasible.
+    lateral_limit = max(0.0, lateral_authority_fraction * max_net_deceleration)
+    required_ax = float(np.clip(required_ax, -lateral_limit, lateral_limit))
+
+    requested_tilt = math.atan2(required_ax, max(0.1, required_ay))
+    requested_tilt = float(np.clip(requested_tilt, -MAX_TILT, MAX_TILT))
+
+    current_tilt = math.pi / 2.0 - float(theta)
+    maximum_step = MAX_GIMBAL_RATE * max(float(dt), 0.0)
+    achievable_delta = float(np.clip(
+        requested_tilt - current_tilt, -maximum_step, maximum_step
+    ))
+    # Midpoint integration evaluates acceleration near the midpoint attitude.
+    effective_tilt = current_tilt + 0.5 * achievable_delta
+
+    # Preserve the requested vertical thrust component at the achievable
+    # midpoint angle. Any remaining lateral mismatch is intentionally accepted.
+    required_vertical_component = max(0.0, required_ay)
+    cosine = max(math.cos(effective_tilt), math.cos(MAX_TILT))
+    required_thrust_accel = required_vertical_component / max(cosine, 1e-6)
+    throttle = float(np.clip(
+        required_thrust_accel / max(available_accel, 1e-6), 0.0, 1.0
+    ))
+    return throttle, requested_tilt
+
+
 def terminal_landing_controller(
     state: np.ndarray, wind_estimate: float = 0.0
 ) -> tuple[float, float]:
-    """Low-altitude feedback law for the final approach.
-
-    The controller tracks the thrust-aware vertical braking reference,
-    damps lateral position/velocity, and compensates the estimated aerodynamic
-    force so the requested inertial acceleration includes the wind disturbance.
-    """
-    x, y, vx, vy, mass, theta = state
+    """Actuator-aware terminal feedback with vertical-braking priority."""
+    x, y, vx, vy, mass, _ = state
     target_vy = target_descent_velocity(y, mass)
     desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
     desired_ax = terminal_lateral_acceleration(x, vx)
+    return actuator_aware_thrust_allocator(
+        state,
+        desired_ax,
+        desired_ay,
+        wind_estimate,
+        dt=SIMULATION_DT,
+        lateral_authority_fraction=0.30,
+    )
 
-    aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
-    mass_safe = max(mass, 1.0)
-    required_vertical_thrust_accel = max(
-        0.5, G + desired_ay - float(aero[1]) / mass_safe
+
+def backup_guidance_controller(
+    state: np.ndarray,
+    wind_estimate: float = 0.0,
+    dt: float = SIMULATION_DT,
+) -> tuple[float, float]:
+    """Bounded state-feedback backup used whenever the convex solver is invalid."""
+    x, y, vx, vy, mass, _ = state
+    target_vy = target_descent_velocity(y, mass)
+    desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
+    desired_ax = terminal_lateral_acceleration(x, vx)
+    return actuator_aware_thrust_allocator(
+        state,
+        desired_ax,
+        desired_ay,
+        wind_estimate,
+        dt=dt,
+        lateral_authority_fraction=0.20,
     )
-    required_horizontal_thrust_accel = desired_ax - float(aero[0]) / mass_safe
-    required_accel = math.hypot(
-        required_horizontal_thrust_accel, required_vertical_thrust_accel
-    )
-    available_thrust = max_available_thrust(mass, SIMULATION_DT)
-    available_accel = max(0.1, available_thrust / max(mass, 1.0))
-    throttle = float(np.clip(required_accel / available_accel, 0.0, 1.0))
-    tilt = math.atan2(
-        required_horizontal_thrust_accel, required_vertical_thrust_accel
-    )
-    return throttle, float(np.clip(tilt, -MAX_TILT, MAX_TILT))
+
+
+def update_wind_estimate(
+    wind_estimate: float,
+    measured_wind: float,
+    dt: float = SIMULATION_DT,
+) -> float:
+    """First-order filtered estimate from a noisy wind-sensor measurement."""
+    tau = max(WIND_ESTIMATOR_TIME_CONSTANT, 1e-6)
+    gain = 1.0 - math.exp(-max(dt, 0.0) / tau)
+    return float(wind_estimate + gain * (measured_wind - wind_estimate))
 
 
 def update_wind(wind_x: float, dt: float, rng: np.random.Generator) -> float:
