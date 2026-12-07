@@ -97,9 +97,15 @@ jobs:
 
           finite_iterate_controller = kata.PoweredDescentMPC()
           candidate = np.array([0.6, 0.05] * kata.MPC_CONTROL_COUNT)
+          candidate_tgo = kata.estimate_ballistic_time_to_go(
+              state[kata.STATE_Y], state[kata.STATE_VY]
+          )
+          candidate_objective = finite_iterate_controller._rollout_cost(
+              candidate, state, 0.0, candidate_tgo
+          )
           finite_result = SimpleNamespace(
               x=candidate,
-              fun=123.0,
+              fun=candidate_objective,
               success=False,
               message="test iteration-limit finite candidate",
               nfev=1,
