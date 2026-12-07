@@ -2,9 +2,9 @@ name: Python validation
 
 on:
   push:
-    branches: [main]
+    branches: [main, gfold-inspired-guidance-rework]
   pull_request:
-    branches: [main]
+    branches: [main, gfold-inspired-guidance-rework]
 
 jobs:
   validate:
@@ -19,7 +19,105 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile controller and Monte Carlo runner
-        run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py
+        run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py gfold_mpc.py
+      - name: Smoke-test G-FOLD-inspired SOCP and physical constraints
+        run: |
+          python - <<'PY'
+          import math
+          import numpy as np
+          import cvxpy as cp
+          import KATA_Base_Framework_MPC as kata
+          from gfold_mpc import GfoldPoweredDescentMPC
+
+          assert cp.CLARABEL in cp.installed_solvers()
+          current_tilt = math.radians(5.0)
+          desired_average_tilt = math.radians(25.0)
+          actuator_command, mean_axis_magnitude = (
+              GfoldPoweredDescentMPC._command_for_average_tilt(
+                  current_tilt, desired_average_tilt, hold_time_s=3.0
+              )
+          )
+          mean_axis, achieved_average_tilt = (
+              GfoldPoweredDescentMPC._average_actuator_axis(
+                  current_tilt, actuator_command, hold_time_s=3.0
+              )
+          )
+          assert abs(achieved_average_tilt - desired_average_tilt) < 1e-8
+          assert 0.0 < mean_axis_magnitude <= 1.0
+          assert abs(np.linalg.norm(mean_axis) - mean_axis_magnitude) < 1e-10
+          assert abs(actuator_command - current_tilt) <= kata.MAX_TILT * 2.0
+          negative_command, negative_magnitude = (
+              GfoldPoweredDescentMPC._command_for_average_tilt(
+                  math.radians(-5.0), math.radians(-22.0), hold_time_s=1.6
+              )
+          )
+          _, negative_achieved = GfoldPoweredDescentMPC._average_actuator_axis(
+              math.radians(-5.0), negative_command, hold_time_s=1.6
+          )
+          assert abs(negative_achieved - math.radians(-22.0)) < 1e-8
+          assert 0.0 < negative_magnitude <= 1.0
+          assert kata.mpc_update_interval_for_altitude(3000.0) == 1.6
+          mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+          state = np.array([10.0, 500.0, -2.0, -5.0, mass, math.pi / 2.0])
+          controller = GfoldPoweredDescentMPC()
+          solution, status, iterations = controller._solve_fixed_time(
+              state, tf=20.0, wind_estimate=0.0
+          )
+          assert solution is not None, status
+          assert solution.terminal_position_error_m <= controller.TERMINAL_POSITION_TOL_M
+          assert solution.terminal_velocity_error_m_s <= controller.TERMINAL_VELOCITY_TOL_M_S
+          assert solution.max_slew_excess_rad <= math.radians(controller.SLEW_TOL_DEG)
+          assert 0.0 <= solution.throttle <= 1.0
+          assert abs(solution.tilt) <= kata.MAX_TILT
+          assert np.all(np.isfinite(solution.predicted_states))
+          assert np.all(solution.predicted_states[:, 4] >= kata.DRY_MASS + kata.RESERVE_FUEL_START - 1e-2)
+          assert iterations > 0
+          print("G-FOLD SOCP smoke test passed:", status, "iterations:", iterations)
+          print("terminal errors:", solution.terminal_position_error_m,
+                solution.terminal_velocity_error_m_s)
+          PY
+      - name: Test rate-limited terminal allocation and backup guidance
+        run: |
+          python - <<'PY'
+          import math
+          import numpy as np
+          import KATA_Base_Framework_MPC as kata
+
+          mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+          state = np.array([10.0, 0.1, 0.0, -20.0, mass, math.pi / 2.0])
+          throttle, tilt = kata.allocate_rate_limited_thrust(
+              state, np.array([100.0, 100.0]), wind_estimate=0.0
+          )
+          assert 0.0 <= throttle <= 1.0
+          assert abs(tilt) <= kata.MAX_TILT
+          max_step = kata.MAX_GIMBAL_RATE * kata.SIMULATION_DT
+          target_theta = math.pi / 2.0 - tilt
+          theta_delta = np.clip(
+              target_theta - state[kata.STATE_THETA], -max_step, max_step
+          )
+          theta_mid = state[kata.STATE_THETA] + 0.5 * theta_delta
+          achieved_axis = np.array([math.cos(theta_mid), math.sin(theta_mid)])
+          assert float(np.dot(achieved_axis, np.array([100.0, 100.0]))) > 0.0
+
+          backup_throttle, backup_tilt = kata.backup_landing_controller(
+              state, wind_estimate=0.0
+          )
+          assert backup_throttle > 0.0
+          assert backup_throttle <= 1.0
+          assert abs(backup_tilt) <= kata.MAX_TILT
+
+          reserve_state = state.copy()
+          reserve_state[kata.STATE_M] = kata.DRY_MASS + kata.RESERVE_FUEL_START
+          assert kata.max_reserve_preserving_thrust(
+              reserve_state[kata.STATE_M], kata.SIMULATION_DT
+          ) == 0.0
+          reserve_throttle, _ = kata.backup_landing_controller(
+              reserve_state, wind_estimate=0.0
+          )
+          assert reserve_throttle == 0.0
+          assert math.isinf(kata.ignition_threshold(reserve_state))
+          print("Rate-limited allocator, vertical-priority backup, and hard-reserve tests passed.")
+          PY
       - name: Smoke-test MPC termination diagnostics
         run: |
           python - <<'PY'

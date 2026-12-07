@@ -1,190 +1,98 @@
-# KATA-MPC: Model Predictive Guidance for Variable-Mass Rocket Recovery
+# KATA-MPC: G-FOLD-Inspired Powered-Descent Guidance
 
-This revision replaces the former heuristic-only powered-descent command law with a receding-horizon optimiser.
+This feature branch replaces the previous L-BFGS-B tracking controller in the simulation loop with a G-FOLD-inspired receding-horizon second-order-cone program (SOCP). It is an adaptation for the KATA 2-D point-mass model, not a reproduction of flight-qualified G-FOLD and not flight software.
 
-## Run it
+## Current status
 
-Use Python 3.12, then install the pinned dependencies and run:
+**NO-GO for the 500-trial RSI reliability dataset until this branch passes the automated checks and closed-loop regression battery.** The earlier v5 10-trial and six-seed results apply only to the older v5 controller. They are not results for this branch. The feature branch must be reviewed and validated as its own source revision.
+
+Feature branch: `gfold-inspired-guidance-rework`.
+
+## Run a single simulation
+
+Use Python 3.12 and install the repository dependencies:
 
 ```bash
 python -m pip install -r requirements.txt
 python KATA_Base_Framework_MPC.py --runs 1 --no-plot
 ```
 
-The default is one run because each run performs repeated numerical optimisation. Increase the run count only after checking the run time and failure behaviour on your computer:
+Run a small reproducible diagnostic:
 
 ```bash
-python KATA_Base_Framework_MPC.py --runs 10 --seed 20261206 --no-plot
+python run_kata_monte_carlo.py --runs 1 --seed 20261206 --no-plot
 ```
 
-The program writes `kata_mpc_results.csv`. To generate histograms, omit `--no-plot`:
+The Monte Carlo driver writes a CSV and JSON summary. The JSON records the Git revision, runtime libraries, conic solver, guidance constraints, wind-information assumption, and terminal law.
 
-```bash
-python KATA_Base_Framework_MPC.py --runs 10 --seed 20261206
-```
+## Guidance formulation
 
-## What the controller does
+The planner adapts the main G-FOLD ideas:
 
-1. **Pre-burn aerodynamic guidance:** when the predicted horizontal miss is within the configured aerodynamic-correction threshold, the vehicle can coast with a body-angle correction.
-2. **Predictive powered guidance:** the nonlinear model is rolled forward over a 6-second horizon. The optimiser selects three future throttle/tilt control blocks, minimising predicted horizontal impact error, horizontal velocity error, violation of a vertical braking-speed envelope, propellant use and control movement. Only the first control block is applied; the horizon is shifted and solved again from the next navigation estimate.
-3. **Terminal descent:** below 1,000 m, a feedback controller takes over. It tracks the thrust-aware descent-speed envelope, damps lateral position/velocity, and compensates the simulated aerodynamic force using the current wind estimate.
+- Log-mass state `z = ln(m)).
+- Thrust acceleration `u = T/m` and relaxed thrust magnitude `s = Gamma/m`.
+- Transformed mass dynamics `z_dot = -s/(Isp*g0)`.
+- SOCP thrust relaxation `norm(u, 2) <= s`.
+- Thrust-pointing cone `u_y >= cos(max_tilt)*s`.
+- Fuel-minimising objective `min sum(s)*dt`, equivalent to maximising final log mass under the transformed model.
+- Terminal position and velocity boundary conditions.
+- No-subsurface and glide-slope constraints.
+- A hard minimum residual propellant constraint of 2,000 kg above dry mass.
 
-The prediction model includes variable mass, altitude-dependent specific impulse and density, aerodynamic lift/drag, a stochastic horizontal wind model, sensor noise, thrust limits, a 4.5 g thrust-acceleration cap and gimbal-angle/rate limits.
+Each fixed-time convex problem uses linear translational dynamics with aerodynamic acceleration frozen along a reference trajectory. Three successive-convexification passes update that aerodynamic reference. A finite grid of candidate final times is searched; it is not a continuous global optimisation over flight time.
 
-## Important research limitations
+The conic problem uses CVXPY and Clarabel. The maximum thrust acceleration bound is frozen at the current mass for the horizon, making the upper bound conservative as mass decreases. Sea-level Isp is used as a conservative lower bound.
 
-- This is a **2-D simulation**, not a 3-D flight dynamics model.
-- The vehicle attitude and thrust axis are represented by one angle; there is no full rigid-body rotational dynamics, engine cluster, flexible-body, slosh or structural model.
-- Wind is represented as a horizontal stochastic velocity disturbance. The MPC assumes the current wind estimate is constant over each prediction horizon.
-- The predicted horizontal impact point uses a ballistic extrapolation after the prediction horizon; the vertical braking envelope is an approximation.
-- The final approach below 1,000 m uses a terminal feedback controller, not the MPC optimiser. The terminal law receives the simulator's current wind disturbance estimate; this is an idealized sensing assumption that should be listed as a model limitation.
-- The nominal 2,000 kg propellant reserve is a soft MPC planning penalty, not a hard engine cutoff. The simulation allows consumption down to dry mass.
-- The optimiser convergence warnings are counted in the run summary. They must be investigated before treating a large Monte Carlo success rate as validated.
-- Results are simulation results only and must not be used to control a real rocket.
+## How KATA differs from the original G-FOLD formulation
 
-For a research paper or RSI application, report the exact code version, parameter set, random seed, number of runs, solver convergence statistics and all failed trials. Do not reuse the earlier README's 97% figure for this revised controller; rerun and verify a sufficiently large batch first.
+The original G-FOLD planetary formulation is a point-mass model with uniform gravity and no aerodynamic forces. It assumes attitude can be redirected quickly enough to separate attitude and translational guidance. KATA has atmosphere, aerodynamic forces, stochastic horizontal wind, and a 20 degree/second thrust-axis slew limit. This branch adds a successive-convexification drag approximation and locally linearised direction-slew constraints, plus an actuator-aware first-command average-angle mapping.
 
-## Repository contents
+The plant's true OU wind state is **not passed to the controller**. The planner and terminal controller use a zero-wind nominal estimate; stochastic wind remains an external simulation disturbance. This removes the earlier perfect-wind-information leak, but it is not a validated wind observer or a formal robust/chance-constrained controller.
 
-- `KATA_Base_Framework_MPC.py` — nonlinear receding-horizon controller and simulation.
-- `requirements.txt` — Python dependencies.
-- `results/initial_smoke_test.csv` — one initial smoke-test run, included for traceability only.
+If a conic solve is infeasible or fails independent residual checks, the controller uses a separate vertical-priority, rate-limited backup feedback law. This is a defined fallback policy, not a formally verified safe mode.
 
-The sample CSV is not a Monte Carlo validation dataset. It contains one successful landing with 69 optimiser non-convergence flags; investigate solver convergence before making reliability claims.
+## Important limitations
 
-## Separate Monte Carlo validation runner
+- 2-D point-mass translation only; no full 6-DoF rigid-body dynamics, angular-rate state, engine-cluster interactions, structural loads, propellant slosh, flexible dynamics, or landing-leg/contact model.
+- The aerodynamic acceleration is frozen within each convex subproblem and updated over successive-convexification passes. It is not an exact nonlinear aerodynamic model inside the SOCP.
+- The thrust-direction slew constraint is locally linearised and checked after each solve; the first command uses an average-direction approximation for the actual controller hold interval.
+- The outer flight-time search is a finite candidate grid.
+- The 45-degree glide-slope angle and 2,000 kg minimum landing reserve are explicit modelling assumptions and require mission justification.
+- Wind estimation is not modelled; zero wind is assumed by guidance while wind perturbs the plant.
+- Touchdown acceptance still checks translational position and velocity only. It does not certify vehicle attitude or rotational state.
+- The backup law is not a proven safe mode.
+- No real vehicle, engine, or flight validation is claimed.
 
-Use `run_kata_monte_carlo.py` to run repeatable trials without changing the controller file. The driver imports and calls the existing `run_single_simulation()` function from `KATA_Base_Framework_MPC.py`; it does not implement a separate dynamics model or controller.
+The SOCP subproblem is convex for each frozen aerodynamic reference and fixed flight time. This does **not** imply global optimality for the complete nonlinear KATA simulation, because of aerodynamic successive convexification, local slew linearisation, finite time search, and model mismatch.
 
-Start with a small batch:
+## Validation gates
 
-```bash
-python run_kata_monte_carlo.py --runs 5 --seed 20261206
-```
+Before authorising the 500-trial dataset, the branch must pass:
 
-Then increase the sample size after checking run time and optimiser behaviour:
+1. Python compilation and dependency/solver availability.
+2. SOCP feasibility, terminal residual, thrust-cone, mass-reserve, and slew checks.
+3. Rate-limited terminal allocation and backup-law tests.
+4. Deterministic scenarios for positive/negative lateral motion, nonzero initial tilt, actuator saturation, and reserve-limited infeasibility.
+5. Same-seed 10-trial diagnostic and six fixed-seed replay from the previously failing cases.
+6. Integration time-step refinement and a comparison between predicted convex trajectories and nonlinear plant trajectories.
+7. Review of every failed or fallback case and actual solver run time.
 
-```bash
-python run_kata_monte_carlo.py --runs 100 --seed 20261206 --plot
-```
+Do not tune the controller during a Monte Carlo batch. Keep all results linked to an exact immutable source revision and keep them separate from the old 43-trial and v5 datasets.
 
-The runner creates:
+## Files
 
-- `results/kata_mpc_monte_carlo.csv` — one row per trial, including trial seed, landing state, propellant use, solver non-convergence flags, and any simulation error.
-- `results/kata_mpc_monte_carlo_summary.json` — experiment settings, mission-success estimate, 95% Wilson confidence interval, performance statistics, and optimiser diagnostics.
-- `results/kata_mpc_monte_carlo.png` — histograms when `--plot` is supplied.
+- `KATA_Base_Framework_MPC.py` — vehicle model, simulation loop, terminal allocator and backup controller.
+- `gfold_mpc.py` — G-FOLD-inspired convex powered-descent planner.
+- `run_kata_monte_carlo.py` — reproducible Monte Carlo runner and experiment metadata.
+- `requirements.txt` — pinned baseline numerical packages plus CVXPY.
+- `.github/workflows/python-syntax.yml` — syntax and regression tests.
+- `docs/KATA_MPC_Issues_and_500_Trial_Readiness.md` — issue history, mathematical audit and G-FOLD rework record.
 
-Each trial receives a deterministic independent seed derived from the base seed. Re-running with the same base seed reproduces the trial sequence. The runner records the current initial-condition ranges, disturbance parameters, source Git revision, runtime library versions, guidance configuration, and optimiser configuration in the JSON summary. Use --save-trajectories to export every trial's full state history as a compressed NPZ file; use --trial-indices to replay selected original trial seeds. Those entry-state variations are narrow and should not be described as covering the full rocket entry envelope.
+## Research references
 
-The runner flushes the CSV after each trial, so completed rows remain available if a later run is interrupted. Software exceptions are recorded separately from simulated landing failures. Mission-success probability is calculated over completed simulations and is reported with a Wilson confidence interval; optimiser non-convergence flags must be analysed separately.
+- Açıkmeşe et al., [G-FOLD: A Real-Time Implementable Fuel Optimal Large Divert Guidance Algorithm for Planetary Pinpoint Landing / flight-test report](https://govindchari.com/assets/pdf/gfold_paper.pdf).
+- Açıkmeşe and Ploen, [Convex Programming Approach to Powered Descent Guidance for Mars Landing](https://doi.org/10.2514/1.27553).
+- [NASA: Powered Descent Guidance with General Thrust-Pointing Constraints](https://ntrs.nasa.gov/citations/20130009793).
+- [CVXPY installation and solver documentation](https://www.cvxpy.org/install/).
 
-## Ensemble-average trajectory output
-
-The Monte Carlo runner now stores the full state history for every completed trial and automatically writes an ensemble-average figure after the run:
-
-- `results/kata_mpc_average_trajectory.png` — average downrange/altitude path, mean horizontal and vertical velocity profiles, mean propellant remaining, mean attitude history, and summary statistics for landing accuracy, fuel, flight duration, mission-success confidence interval, and optimiser non-convergence.
-- The trajectory panels show a `±1 standard deviation` spread across trials.
-- Individual trajectories are aligned by normalized flight progress (0–100%), because runs can have different flight durations. The plotted arithmetic mean is a statistical ensemble summary, not a separately simulated dynamically feasible trajectory.
-- All completed simulation trials with valid stored trajectories are included, including landings outside the acceptance limits. Software-error trials are excluded and remain listed in the summary JSON.
-- The controller records the exact initial state and interpolated ground-contact state when trajectory recording is enabled.
-
-Run as before:
-
-```bash
-python run_kata_monte_carlo.py --runs 10 --seed 20261206
-```
-
-The average trajectory plot is generated automatically; `--plot` additionally generates the three performance histograms. You can change its destination with `--average-figure`.
-
-### Commit generated results from Codespaces
-
-The simulation writes output files into the Codespaces workspace under `results/`. To publish a run's outputs to the GitHub repository, open the Codespaces terminal after the run finishes and execute:
-
-```bash
-git add results/kata_mpc_average_trajectory.png results/kata_mpc_monte_carlo.csv results/kata_mpc_monte_carlo_summary.json
-git commit -m "Add KATA-MPC Monte Carlo results"
-git push
-```
-
-The controller and Monte Carlo runner are syntax-checked automatically by the GitHub Actions workflow in `.github/workflows/python-syntax.yml`.
-
-## MPC optimiser convergence correction and diagnostics
-
-Each MPC solve records SciPy's termination message, iteration count, function evaluations, and whether the returned control candidate is finite. The Monte Carlo CSV records these values per trial; the JSON summary aggregates them.
-
-The confirmed previous failure mode was the restrictive `maxiter=10` cap: 733 of 1,208 calls stopped at the iteration limit in the 10-trial baseline. The controller has now been updated to use the following L-BFGS-B configuration:
-
-| Option | Current value | Purpose |
-|---|---:|---|
-| `maxiter` | 30 | Gives the optimiser up to three times the previous iteration budget |
-| `ftol` | 1e-3 | Relative objective-reduction stopping tolerance |
-| `gtol` | 1e-5 | Projected-gradient stopping tolerance |
-| `eps` | 1e-4 | Absolute forward finite-difference step because `jac=None` |
-| `maxls` | 20 | Restores SciPy's documented default line-search allowance |
-
-The larger finite-difference step is intended to make numerical gradients less sensitive to round-off in this piecewise rollout objective. The maximum iteration budget and line-search allowance address the two observed termination patterns. These changes are hypotheses to validate experimentally; they do not guarantee every solve will converge.
-
-The controller now checks the result vector's expected shape, finite values, and objective validity before accepting a candidate. The objective's 1e12 invalid-value sentinel is rejected even though it is finite. Invalid candidates trigger reuse of the previous command and increment explicit fallback counters. This behaviour is not a flight-safety certification; fallback use must be reported and reviewed.
-
-### Reproduce the 10-trial diagnostic
-
-```bash
-python run_kata_monte_carlo.py --runs 10 --seed 20261206
-```
-
-The summary records the exact optimiser configuration, termination-message counts, solver success rate, finite-candidate count, fallback count, and fallback rate. A dedicated GitHub Actions workflow also runs this 10-trial diagnostic after controller/runner changes and stores the CSV, JSON summary, and average-trajectory plot as a workflow artifact.
-
-The current candidate passed the same-seed 10-trial diagnostic and replayed all six previous failure seeds. See Appendix H of the issue report for the metrics, confidence interval, exact source revision, runtime, and fixed-seed results. This is sufficient to start a new 500-trial data-collection run, but not to claim a 100% underlying success probability or flight readiness. Keep the old 43-trial dataset separate. The trial results remain limited to the narrow configured initial-condition distribution and do not constitute flight validation.
-
-
-## Latest guidance candidate validated for the replacement 500-trial run
-
-The v5 candidate (source revision b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc) achieved 10/10 mission successes in the same-seed diagnostic and 6/6 on the six regression seeds from the interrupted 43-trial batch. However, an independent mathematical and literature audit found unresolved wind-state information leakage, terminal thrust-vector allocation/rate-limit inconsistency, and an unsafe unvalidated fallback. The v5 result is preliminary evidence only; the current readiness decision is **NO-GO** for the RSI 500-trial reliability run. See Appendix I of the issue report.
-
-Key metrics from the 10-trial diagnostic:
-- Mean absolute landing offset 0.190 m; maximum 0.425 m.
-- Mean absolute touchdown horizontal speed 0.038 m/s; maximum 0.080 m/s.
-- Mean absolute touchdown vertical speed 1.803 m/s; maximum 1.854 m/s.
-- Mean propellant remaining 7,017 kg; minimum 5,901 kg.
-- Solver success rate 99.18%; zero invalid candidates and zero fallback commands.
-- Mean wall time 5.52 s per trial.
-
-The six-seed replay also passed all cases and retained at least 6,316 kg propellant. Details, exact metrics, limits, and the separate 95% Wilson intervals are in the [issue register, Appendix H](docs/KATA_MPC_Issues_and_500_Trial_Readiness.md).
-
-Do not start the revised 500-trial run yet. The command below is retained as the eventual run command only after Appendix I's NO-GO items are fixed and the final exact commit passes the required diagnostic battery. It uses new output filenames so results are not mixed with the old-controller 43-trial baseline:
-
-```bash
-git pull origin main
-python -m pip install -r requirements.txt
-python run_kata_monte_carlo.py --runs 500 --seed 20261206 --csv results/kata_mpc_monte_carlo_500_revised.csv --summary results/kata_mpc_monte_carlo_500_revised_summary.json --average-figure results/kata_mpc_average_trajectory_500_revised.png --plot --figure results/kata_mpc_monte_carlo_500_revised.png --save-trajectories --trajectory-dir results/kata_mpc_trajectories_500_revised
-```
-
-## Issue register and 500-trial readiness
-
-See [KATA-MPC Issues and 500-Trial Readiness Assessment](docs/KATA_MPC_Issues_and_500_Trial_Readiness.md) for the development issue history, convergence diagnosis, current experiment baseline, model limitations, and the go/no-go criteria for the next 500-trial Monte Carlo batch.
-
-
-## Patched solver diagnostic baseline (10 trials)
-
-The revised L-BFGS-B settings passed the reproducible 10-trial diagnostic on 6 December 2026:
-- 10/10 simulated mission successes; 0 simulation errors.
-- 1,192/1,210 successful solver calls (98.5124%).
-- 3 iteration-limit exits and 15 abnormal line-search exits.
-- 1,210/1,210 valid finite candidate outputs; 0 fallback calls.
-- Mean wall time 27.72 s/trial in the GitHub Actions environment.
-
-The diagnostic data is preserved in:
-- `results/patched_10_trial_diagnostic_summary.json`
-- `results/patched_10_trial_diagnostic.csv`
-
-This supports proceeding to a 500-trial simulation under the same narrow entry-state distribution. It is not flight validation. The 15 abnormal solver exits must still be reported, and the current model treats all 24,000 kg of main plus reserve propellant as usable; the named 2,000 kg reserve is not protected.
-
-Run the 500-trial batch in Codespaces using separate output paths so the 10-trial baseline is not overwritten:
-
-```bash
-git pull origin main
-python -m pip install -r requirements.txt
-python run_kata_monte_carlo.py --runs 500 --seed 20261206 --csv results/kata_mpc_monte_carlo_500_revised.csv --summary results/kata_mpc_monte_carlo_500_revised_summary.json --average-figure results/kata_mpc_average_trajectory_500_revised.png --plot --figure results/kata_mpc_monte_carlo_500_revised.png --save-trajectories --trajectory-dir results/kata_mpc_trajectories_500_revised
-```
-
-The latest controller validation averaged 5.52 seconds per trial in GitHub Actions. At that measured rate, 500 trials would take about 46 minutes on a similar runner; Codespaces hardware and the realised optimisation workload will change the actual runtime. Trajectory logging adds disk usage.
+These works motivate the formulation; they do not certify this KATA implementation.

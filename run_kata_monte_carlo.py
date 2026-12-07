@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import scipy
+import cvxpy
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
@@ -49,6 +50,7 @@ CSV_FIELDS = [
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
+    "optimizer_conic_subproblem_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
     "error_type", "error_message",
@@ -102,9 +104,15 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_nonconvergence_flags": int(result.optimizer_failures),
         "optimizer_solve_count": int(result.optimizer_solve_count),
         "optimizer_successful_solves": int(result.optimizer_successful_solves),
-        "optimizer_total_nfev": int(result.optimizer_total_nfev),
+        "optimizer_total_nfev": (
+            "" if result.optimizer_total_nfev is None
+            else int(result.optimizer_total_nfev)
+        ),
         "optimizer_total_nit": int(result.optimizer_total_nit),
         "optimizer_status_counts": json.dumps(result.optimizer_status_counts, sort_keys=True),
+        "optimizer_conic_subproblem_status_counts": json.dumps(
+            result.optimizer_conic_subproblem_status_counts, sort_keys=True
+        ),
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
         "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
@@ -159,12 +167,14 @@ def source_revision() -> str | None:
 def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
     """Record the parameter ranges and disturbances used by this experiment."""
     return {
-        "controller": "KATA_Base_Framework_MPC.py",
+        "controller": "KATA_Base_Framework_MPC.py + gfold_mpc.py",
         "source_revision": source_revision(),
         "runtime_environment": {
             "python_version": platform.python_version(),
             "numpy_version": np.__version__,
             "scipy_version": scipy.__version__,
+            "cvxpy_version": cvxpy.__version__,
+            "cvxpy_installed_solvers": cvxpy.installed_solvers(),
             "matplotlib_version": matplotlib.__version__,
         },
         "driver": "run_kata_monte_carlo.py",
@@ -203,14 +213,38 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "fuel_reserve_cost_weight": kata.FUEL_RESERVE_COST_WEIGHT,
             "reserve_is_soft_target": True,
         },
-        "optimizer_configuration": {
-            "method": "L-BFGS-B",
-            "maxiter": kata.MPC_OPTIMIZER_MAXITER,
-            "ftol": kata.MPC_OPTIMIZER_FTOL,
-            "gtol": kata.MPC_OPTIMIZER_GTOL,
-            "eps": kata.MPC_OPTIMIZER_EPS,
-            "maxls": kata.MPC_OPTIMIZER_MAXLS,
-            "jacobian": "SciPy forward finite differences (jac=None)",
+        "guidance_algorithm": {
+            "controller": "G-FOLD-inspired receding-horizon SOCP",
+            "solver": "CVXPY with Clarabel",
+            "objective_solver_method": "second-order cone interior-point optimization",
+            "reference": "Açıkmeşe and Ploen lossless-convexification powered-descent formulation",
+            "nodes": "adaptive; target one node per controller hold, bounded to 6..48 nodes",
+            "flight_time_search_multipliers": [0.95, 1.15, 1.35, 1.55],
+            "objective": "minimize integral of relaxed thrust acceleration; equivalent to maximizing final log mass under the transformed mass dynamics",
+            "mass_state": "z = ln(m)",
+            "mass_flow_model": "z_dot = -s/(Isp_sea_level*g0)",
+            "thrust_relaxation": "norm(u,2) <= s",
+            "thrust_upper_bound": "s <= min(F_MAX/current_mass, TARGET_MAX_G*g); conservative over the horizon",
+            "pointing_constraint": "u_vertical >= cos(max_tilt)*s",
+            "slew_constraint": "successive local linearizations of thrust-direction angle with the measured 20 deg/s actuator limit",
+            "state_constraints": "no subsurface nodes and 45 degree target-centred glide-slope cone",
+            "terminal_constraints": "zero position and velocity at the selected fixed final time",
+            "reserve_constraint": "hard terminal/intermediate minimum mass of dry mass plus nominal reserve fuel",
+            "aerodynamics": "successive-convexification with frozen drag/lift acceleration at each reference trajectory",
+            "isp_assumption": "sea-level Isp used as a conservative constant lower bound",
+            "wind_information": "zero-wind nominal estimate; true OU wind is hidden from guidance and remains a plant disturbance",
+            "fallback": "rate-limited vertical-priority backup feedback law",
+            "successive_convexification_iterations": 3,
+            "solver_max_iterations": 120,
+            "solver_tolerance_feasibility": 1e-6,
+        },
+        "terminal_guidance_configuration": {
+            "handover_altitude_m": kata.TERMINAL_CONTROL_ALTITUDE,
+            "target_touchdown_speed_m_s": kata.TARGET_TOUCHDOWN_SPEED,
+            "vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
+            "lateral_position_coefficient": kata.TERMINAL_HORIZONTAL_POSITION_COEFFICIENT,
+            "lateral_velocity_coefficient": kata.TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT,
+            "thrust_allocator": "projection onto actuator-reachable midpoint thrust direction",
         },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
@@ -243,7 +277,12 @@ def build_summary(
     total_successful_solver_calls = sum(
         int(row["optimizer_successful_solves"]) for row in completed
     )
-    total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
+    nfev_values = [
+        int(row["optimizer_total_nfev"])
+        for row in completed
+        if row.get("optimizer_total_nfev") not in (None, "")
+    ]
+    total_nfev = sum(nfev_values) if nfev_values else None
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
@@ -251,6 +290,7 @@ def build_summary(
         int(row["optimizer_invalid_candidates"]) for row in completed
     )
     solver_status_counts: dict[str, int] = {}
+    conic_subproblem_status_counts: dict[str, int] = {}
     for row in completed:
         try:
             run_counts = json.loads(row.get("optimizer_status_counts") or "{}")
@@ -259,6 +299,16 @@ def build_summary(
         for message, count in run_counts.items():
             solver_status_counts[str(message)] = (
                 solver_status_counts.get(str(message), 0) + int(count)
+            )
+        try:
+            conic_counts = json.loads(
+                row.get("optimizer_conic_subproblem_status_counts") or "{}"
+            )
+        except (TypeError, json.JSONDecodeError):
+            conic_counts = {}
+        for message, count in conic_counts.items():
+            conic_subproblem_status_counts[str(message)] = (
+                conic_subproblem_status_counts.get(str(message), 0) + int(count)
             )
 
     def values(field: str) -> list[float]:
@@ -317,7 +367,7 @@ def build_summary(
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
             "percent_trials_with_one_or_more_flags": 100.0 * trials_with_flags / n if n else None,
-            "total_function_evaluations": int(total_nfev),
+            "total_function_evaluations": total_nfev,
             "total_optimizer_iterations": int(total_nit),
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
@@ -330,11 +380,14 @@ def build_summary(
                 100.0 * total_fallbacks / total_solver_calls
                 if total_solver_calls else None
             ),
-            "termination_message_counts": dict(sorted(solver_status_counts.items())),
+            "guidance_outcome_counts": dict(sorted(solver_status_counts.items())),
+            "conic_subproblem_status_counts": dict(sorted(conic_subproblem_status_counts.items())),
+            "total_conic_iterations": int(total_nit),
+            "function_evaluations": None,
             "note": (
-                "Solver success, valid candidate availability, fallback use, and mission outcome "
-                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
-                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+                "One solver call is one guidance replan. The SOCP may solve multiple fixed-time "
+                "candidates and successive-convexification subproblems within that call. Inner "
+                "Clarabel statuses are reported separately; function evaluations are not applicable."
             ),
         },
         "simulation_errors": [
