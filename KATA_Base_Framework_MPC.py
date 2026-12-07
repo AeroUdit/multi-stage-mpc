@@ -545,7 +545,11 @@ def ignition_threshold(state: np.ndarray) -> float:
         max_reserve_preserving_thrust(mass, SIMULATION_DT) / max(mass, 1.0),
         TARGET_MAX_G * G,
     )
-    net_deceleration = max(0.5, thrust_accel - G)
+    net_deceleration = max(0.0, thrust_accel - G)
+    if net_deceleration <= 1e-6:
+        # No reserve-preserving braking authority remains; do not fabricate
+        # a minimum deceleration that the vehicle can no longer produce.
+        return math.inf
     downward_speed = max(0.0, -float(state[STATE_VY]))
     stopping_distance = downward_speed**2 / (2.0 * net_deceleration)
     return 1.15 * stopping_distance + 50.0
