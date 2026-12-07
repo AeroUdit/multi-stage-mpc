@@ -30,12 +30,14 @@ from typing import Any
 
 import numpy as np
 import scipy
+import cvxpy as cp
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
 matplotlib.use("Agg")
 
 import KATA_Base_Framework_MPC as kata
+import gfold_mpc
 
 
 CSV_FIELDS = [
@@ -45,6 +47,7 @@ CSV_FIELDS = [
     "landing_x_m", "absolute_landing_offset_m",
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
+    "landing_theta_rad", "landing_tilt_deg",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
@@ -95,6 +98,8 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "absolute_touchdown_vx_m_s": abs(float(result.landing_vx)),
         "touchdown_vy_m_s": float(result.landing_vy),
         "absolute_touchdown_vy_m_s": abs(float(result.landing_vy)),
+        "landing_theta_rad": float(result.landing_theta),
+        "landing_tilt_deg": abs(math.degrees(float(result.landing_theta) - math.pi / 2.0)),
         "fuel_remaining_kg": fuel_remaining,
         "fuel_consumed_kg": max(0.0, initial_fuel - fuel_remaining),
         "flight_time_s": float(result.flight_time),
@@ -159,13 +164,15 @@ def source_revision() -> str | None:
 def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
     """Record the parameter ranges and disturbances used by this experiment."""
     return {
-        "controller": "KATA_Base_Framework_MPC.py",
+        "controller": "gfold_mpc.py (G-FOLD-inspired successive-convexification SOCP)",
         "source_revision": source_revision(),
         "runtime_environment": {
             "python_version": platform.python_version(),
             "numpy_version": np.__version__,
             "scipy_version": scipy.__version__,
+            "cvxpy_version": cp.__version__,
             "matplotlib_version": matplotlib.__version__,
+            "conic_solver": "CLARABEL",
         },
         "driver": "run_kata_monte_carlo.py",
         "base_random_seed": base_seed,
@@ -179,47 +186,61 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
         "disturbances": {
             "wind_stationary_std_m_s": kata.WIND_STD,
             "wind_correlation_time_s": kata.WIND_CORRELATION_TIME,
+            "wind_sensor_measurement_std_m_s": kata.WIND_SENSOR_STD,
+            "wind_sensor_delay_s": kata.WIND_SENSOR_DELAY,
+            "wind_estimator_filter_time_constant_s": 1.0,
             "sensor_position_std_m": kata.SENSOR_POSITION_STD,
             "sensor_velocity_std_m_s": kata.SENSOR_VELOCITY_STD,
+            "wind_truth_directly_exposed_to_guidance": False,
+            "wind_sensor_parameters_are_assumed_stress_test_values": True,
         },
         "simulation": {
             "time_step_s": kata.SIMULATION_DT,
             "maximum_flight_time_s": kata.MAX_FLIGHT_TIME,
-            "prediction_horizon_s": kata.PREDICTION_STEPS * kata.PREDICTION_DT,
-            "prediction_steps": kata.PREDICTION_STEPS,
-            "control_blocks": kata.MPC_CONTROL_COUNT,
+            "socp_target_interval_s": gfold_mpc.SOCP_INTERVAL_TARGET_S,
+            "socp_min_intervals": gfold_mpc.SOCP_MIN_INTERVALS,
+            "socp_max_intervals": gfold_mpc.SOCP_MAX_INTERVALS,
         },
         "guidance_configuration": {
+            "architecture": "G-FOLD-inspired fuel-optimal receding-horizon powered descent",
+            "transcription": "fixed-time multiple-shooting SOCP with sequential aerodynamic linearisation",
+            "mass_state": "log mass; z_dot = -||T/m||/(Isp*g0)",
+            "control": "two-axis inertial thrust acceleration",
+            "constraints": [
+                "dry-mass lower bound",
+                "maximum thrust",
+                "4.5-g acceleration cap",
+                "35-degree thrust pointing cone",
+                "rate-limited direction reachability",
+                "above-ground path constraint",
+                "fixed-time terminal position and velocity",
+            ],
+            "success_criteria_include_touchdown_tilt": True,
             "terminal_control_altitude_m": kata.TERMINAL_CONTROL_ALTITUDE,
             "target_touchdown_speed_m_s": kata.TARGET_TOUCHDOWN_SPEED,
-            "maximum_reference_descent_speed_m_s": kata.MAX_REFERENCE_DESCENT_SPEED,
-            "braking_safety_fraction": kata.BRAKING_SAFETY_FRACTION,
-            "terminal_vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
-            "terminal_horizontal_position_coefficient": kata.TERMINAL_HORIZONTAL_POSITION_COEFFICIENT,
-            "terminal_horizontal_velocity_coefficient": kata.TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT,
-            "terminal_lateral_guidance": "proportional-derivative position/velocity feedback",
-            "terminal_aerodynamic_force_compensation": True,
-            "fuel_burn_cost_weight": kata.FUEL_BURN_COST_WEIGHT,
-            "fuel_reserve_cost_weight": kata.FUEL_RESERVE_COST_WEIGHT,
+            "touchdown_tilt_limit_deg": kata.LANDING_TILT_TOL_DEG,
             "reserve_is_soft_target": True,
+            "emergency_backup": "state-based, vertical-braking-priority feedback; not flight-certified",
         },
         "optimizer_configuration": {
-            "method": "L-BFGS-B",
-            "maxiter": kata.MPC_OPTIMIZER_MAXITER,
-            "ftol": kata.MPC_OPTIMIZER_FTOL,
-            "gtol": kata.MPC_OPTIMIZER_GTOL,
-            "eps": kata.MPC_OPTIMIZER_EPS,
-            "maxls": kata.MPC_OPTIMIZER_MAXLS,
-            "jacobian": "SciPy forward finite differences (jac=None)",
+            "method": "CVXPY disciplined convex SOCP",
+            "solver": "CLARABEL",
+            "successive_convexification_iterations": gfold_mpc.SCVX_ITERATIONS,
+            "objective": "integral thrust-acceleration norm plus small control-smoothing and reserve-shortfall penalties",
+            "fuel_model": "convex log-mass dynamics with thrust-acceleration epigraph",
+            "time_of_flight_search_factors": [0.85, 1.0, 1.15],
         },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
             "absolute_touchdown_vx_m_s_less_than": kata.LANDING_VX_TOL,
             "absolute_touchdown_vy_m_s_less_than": kata.LANDING_VY_TOL,
+            "absolute_touchdown_tilt_deg_less_than": kata.LANDING_TILT_TOL_DEG,
         },
         "scope_note": (
-            "The entry-state distributions above are the narrow variations currently "
-            "hard-coded in the controller; they do not represent a broad rocket entry envelope."
+            "G-FOLD-inspired 2-D simulation only. The aerodynamic model is frozen and "
+            "updated by successive convexification; no original G-FOLD losslessness/global-"
+            "optimality proof is claimed for this additional model. Initial-condition "
+            "variations remain narrow and are not a broad vehicle entry envelope."
         ),
     }
 
@@ -301,6 +322,7 @@ def build_summary(
             "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
             "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s")),
             "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s")),
+            "landing_tilt_deg": metric_summary(values("landing_tilt_deg")),
             "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg")),
             "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg")),
             "flight_time_s": metric_summary(values("flight_time_s")),
@@ -649,7 +671,8 @@ def run_experiment(args: argparse.Namespace) -> int:
     )
     print(
         f"Success limits: |x|<{kata.LANDING_X_TOL:g} m, "
-        f"|vx|<{kata.LANDING_VX_TOL:g} m/s, |vy|<{kata.LANDING_VY_TOL:g} m/s"
+        f"|vx|<{kata.LANDING_VX_TOL:g} m/s, |vy|<{kata.LANDING_VY_TOL:g} m/s, "
+        f"tilt<{kata.LANDING_TILT_TOL_DEG:g} deg"
     )
     print("Using run_single_simulation() from the existing controller module.\n")
 
@@ -689,6 +712,7 @@ def run_experiment(args: argparse.Namespace) -> int:
                         f"offset={abs(result.landing_x):8.3f} m  "
                         f"|Vx|={abs(result.landing_vx):7.3f} m/s  "
                         f"|Vy|={abs(result.landing_vy):7.3f} m/s  "
+                        f"tilt={abs(math.degrees(result.landing_theta - math.pi / 2.0)):5.2f} deg  "
                         f"solver flags={result.optimizer_failures:3d}  "
                         f"({time.perf_counter() - trial_start:.1f} s)"
                     )
