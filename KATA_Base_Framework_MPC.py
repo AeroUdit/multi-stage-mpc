@@ -555,36 +555,80 @@ def terminal_lateral_acceleration(x: float, vx: float) -> float:
     )
 
 
+def allocate_rate_limited_thrust(
+    state: np.ndarray,
+    required_acceleration: np.ndarray,
+    wind_estimate: float = 0.0,
+) -> tuple[float, float]:
+    """Allocate a feasible throttle and tilt using the achievable midpoint axis.
+
+    The requested acceleration is projected onto the thrust direction the
+    actuator can actually reach over the next simulation step. This prevents
+    throttle from being calculated for an unclipped vector while the plant
+    receives a different, angle- and rate-limited vector.
+    """
+    mass = max(float(state[STATE_M]), DRY_MASS)
+    theta = float(state[STATE_THETA])
+    request = np.asarray(required_acceleration, dtype=float).reshape(2)
+    if not np.all(np.isfinite(request)):
+        return 0.0, float(np.clip(math.pi / 2.0 - theta, -MAX_TILT, MAX_TILT))
+
+    desired_theta = math.atan2(float(request[1]), float(request[0]))
+    theta_min = math.pi / 2.0 - MAX_TILT
+    theta_max = math.pi / 2.0 + MAX_TILT
+    theta_target = float(np.clip(desired_theta, theta_min, theta_max))
+
+    maximum_step = MAX_GIMBAL_RATE * SIMULATION_DT
+    theta_delta = float(np.clip(
+        theta_target - theta, -maximum_step, maximum_step
+    ))
+    theta_midpoint = theta + 0.5 * theta_delta
+    achievable_axis = np.array(
+        [math.cos(theta_midpoint), math.sin(theta_midpoint)], dtype=float
+    )
+
+    # Least-squares projection onto the one-dimensional achievable thrust
+    # direction. Negative thrust is physically unavailable.
+    required_thrust_accel = max(0.0, float(np.dot(request, achievable_axis)))
+    available_thrust = max_available_thrust(mass, SIMULATION_DT)
+    available_accel = max(0.1, available_thrust / mass)
+    throttle = float(np.clip(required_thrust_accel / available_accel, 0.0, 1.0))
+    tilt_command = float(np.clip(
+        math.pi / 2.0 - theta_target, -MAX_TILT, MAX_TILT
+    ))
+    return throttle, tilt_command
+
+
 def terminal_landing_controller(
     state: np.ndarray, wind_estimate: float = 0.0
 ) -> tuple[float, float]:
-    """Low-altitude feedback law for the final approach.
-
-    The controller tracks the thrust-aware vertical braking reference,
-    damps lateral position/velocity, and compensates the estimated aerodynamic
-    force so the requested inertial acceleration includes the wind disturbance.
-    """
+    """Rate-limited low-altitude feedback law for the final approach."""
     x, y, vx, vy, mass, theta = state
     target_vy = target_descent_velocity(y, mass)
     desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
     desired_ax = terminal_lateral_acceleration(x, vx)
-
     aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
-    mass_safe = max(mass, 1.0)
-    required_vertical_thrust_accel = max(
-        0.5, G + desired_ay - float(aero[1]) / mass_safe
-    )
-    required_horizontal_thrust_accel = desired_ax - float(aero[0]) / mass_safe
-    required_accel = math.hypot(
-        required_horizontal_thrust_accel, required_vertical_thrust_accel
-    )
-    available_thrust = max_available_thrust(mass, SIMULATION_DT)
-    available_accel = max(0.1, available_thrust / max(mass, 1.0))
-    throttle = float(np.clip(required_accel / available_accel, 0.0, 1.0))
-    tilt = math.atan2(
-        required_horizontal_thrust_accel, required_vertical_thrust_accel
-    )
-    return throttle, float(np.clip(tilt, -MAX_TILT, MAX_TILT))
+    required = np.array([
+        desired_ax - float(aero[0]) / max(mass, 1.0),
+        max(0.5, G + desired_ay - float(aero[1]) / max(mass, 1.0)),
+    ])
+    return allocate_rate_limited_thrust(state, required, wind_estimate)
+
+
+def backup_landing_controller(
+    state: np.ndarray, wind_estimate: float = 0.0
+) -> tuple[float, float]:
+    """Vertical-priority backup guidance used when the SOCP has no valid plan."""
+    x, y, vx, vy, mass, theta = state
+    target_vy = target_descent_velocity(y, mass)
+    desired_ay = 2.5 * (target_vy - vy)
+    desired_ax = float(np.clip(-0.025 * x - 0.20 * vx, -0.25 * G, 0.25 * G))
+    aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
+    required = np.array([
+        desired_ax - float(aero[0]) / max(mass, 1.0),
+        max(0.5, G + desired_ay - float(aero[1]) / max(mass, 1.0)),
+    ])
+    return allocate_rate_limited_thrust(state, required, wind_estimate)
 
 
 def update_wind(wind_x: float, dt: float, rng: np.random.Generator) -> float:
@@ -609,7 +653,10 @@ def run_single_simulation(
     mass = DRY_MASS + total_fuel
     state = np.array([x, y, vx, vy, mass, math.pi / 2.0], dtype=float)
 
-    controller = PoweredDescentMPC()
+    # Import lazily to avoid a module cycle: the G-FOLD planner uses the
+    # plant's mass, aerodynamics, and vehicle constants as its model data.
+    from gfold_mpc import GfoldPoweredDescentMPC
+    controller = GfoldPoweredDescentMPC()
     ignited = False
     throttle_command = 0.0
     tilt_command = 0.0
@@ -647,9 +694,14 @@ def run_single_simulation(
             throttle_command = 0.0
             tilt_command = coast_guidance(observed)
         elif observed[STATE_Y] <= TERMINAL_CONTROL_ALTITUDE:
-            throttle_command, tilt_command = terminal_landing_controller(observed, wind_x)
+            # Wind is not directly observable in this study. The controller
+            # uses a zero-wind nominal model; the true OU wind remains a plant
+            # disturbance and is never passed into the guidance law.
+            throttle_command, tilt_command = terminal_landing_controller(observed, 0.0)
         elif elapsed + 1e-9 >= next_mpc_update:
-            throttle_command, tilt_command = controller.solve(observed, wind_x)
+            throttle_command, tilt_command = controller.solve(
+                observed, wind_estimate=0.0, elapsed_time_s=elapsed
+            )
             if not controller.last_success:
                 optimizer_failures += 1
             next_mpc_update = elapsed + mpc_update_interval_for_altitude(
