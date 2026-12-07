@@ -37,7 +37,8 @@ The discrete convex subproblem includes:
 - Variable mass and dry-mass floor.
 - A 10-degree glide-slope corridor before the terminal node.
 - A 250 m/s predicted path-speed ceiling.
-- A linearized thrust-direction slew constraint consistent with the 20-degree-per-second actuator limit and the first control interval.
+- An explicit endpoint-angle command variable, ±35-degree command bounds, and 20-degree-per-second slew limits. The thrust vector is linked to the midpoint of the beginning/end actuator angles, matching the midpoint-integration model used by the plant.
+- Monotonic descent constraints (non-increasing altitude and non-positive predicted vertical velocity).
 - Terminal altitude and touchdown position / velocity constraints.
 
 The objective maximizes final mass for each candidate time of flight. The planner searches multiple time-of-flight candidates and then performs sequential-convexification refinements around the best feasible solution. If strict terminal constraints cannot be met, a separate minimum-terminal-error problem relaxes only the terminal position and velocity conditions while retaining the vehicle, thrust, mass and approach-corridor constraints.
@@ -90,7 +91,7 @@ The run writes a CSV, JSON summary and ensemble trajectory plot. Add \`--plot\` 
 python run_kata_monte_carlo.py --runs 10 --seed 20261206
 \`\`\`
 
-The Monte Carlo runner records the source commit, Python/library versions, input distributions, wind-estimation settings, solver configuration, terminal errors, propellant use, solver statuses, invalid subproblems, backup activations and wind-estimation errors. It reports an operational success rate over all attempted trials (simulation exceptions count as unsuccessful attempts) as well as a separate conditional success rate for completed simulations. Interrupted, unattempted trials are excluded from both denominators.
+The Monte Carlo runner records the source commit, Python/library versions, input distributions, wind-estimation settings, solver configuration, terminal errors, propellant use, conic solver statuses, invalid subproblems, strict versus relaxed terminal plans, backup activations, solver wall time and wind-estimation errors. The conic solver does not expose a directly comparable function-evaluation count, so the report records its iterations and wall time instead. It reports an operational success rate over all attempted trials (simulation exceptions count as unsuccessful attempts) as well as a separate conditional success rate for completed simulations. Interrupted, unattempted trials are excluded from both denominators.
 
 For a larger run, save each trajectory using:
 
