@@ -46,6 +46,7 @@ CSV_FIELDS = [
     "landing_x_m", "absolute_landing_offset_m",
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
+    "touchdown_attitude_error_deg",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
     "wind_estimation_rmse_m_s", "wind_estimation_max_abs_error_m_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
@@ -97,6 +98,9 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "absolute_touchdown_vx_m_s": abs(float(result.landing_vx)),
         "touchdown_vy_m_s": float(result.landing_vy),
         "absolute_touchdown_vy_m_s": abs(float(result.landing_vy)),
+        "touchdown_attitude_error_deg": abs(
+            float(result.landing_theta) - math.pi / 2.0
+        ) * 180.0 / math.pi,
         "fuel_remaining_kg": fuel_remaining,
         "fuel_consumed_kg": max(0.0, initial_fuel - fuel_remaining),
         "flight_time_s": float(result.flight_time),
@@ -233,6 +237,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
             "absolute_touchdown_vx_m_s_less_than": kata.LANDING_VX_TOL,
             "absolute_touchdown_vy_m_s_less_than": kata.LANDING_VY_TOL,
+            "touchdown_attitude_error_deg_less_than_or_equal_to": kata.LANDING_ATTITUDE_TOL_DEG,
         },
         "scope_note": (
             "The entry-state distributions above are the narrow variations currently "
@@ -318,6 +323,7 @@ def build_summary(
             "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
             "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s")),
             "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s")),
+            "touchdown_attitude_error_deg": metric_summary(values("touchdown_attitude_error_deg")),
             "wind_estimation_rmse_m_s": metric_summary(values("wind_estimation_rmse_m_s")),
             "wind_estimation_max_abs_error_m_s": metric_summary(values("wind_estimation_max_abs_error_m_s")),
             "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg")),
@@ -601,6 +607,7 @@ def save_average_trajectory_plot(
         metric_line("Mean |landing offset|", "absolute_landing_offset_m", "m"),
         metric_line("Mean |touchdown vx|", "absolute_touchdown_vx_m_s", "m/s"),
         metric_line("Mean |touchdown vy|", "absolute_touchdown_vy_m_s", "m/s"),
+        metric_line("Mean touchdown attitude error", "touchdown_attitude_error_deg", "deg"),
         metric_line("Wind estimation RMSE", "wind_estimation_rmse_m_s", "m/s"),
         metric_line("Mean fuel consumed", "fuel_consumed_kg", "kg"),
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
