@@ -116,7 +116,7 @@ class SimulationResult:
     optimizer_failures: int
     optimizer_solve_count: int
     optimizer_successful_solves: int
-    optimizer_total_nfev: int
+    optimizer_total_nfev: Optional[int]
     optimizer_total_nit: int
     optimizer_status_counts: dict[str, int]
     optimizer_finite_candidates: int
