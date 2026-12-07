@@ -192,6 +192,10 @@ jobs:
                             kata.DRY_MASS + 8000.0, math.pi / 2.0])
           controller = GfoldInspiredMPC(kata, horizon_steps=16, max_scp_iterations=2)
           throttle, tilt = controller.solve(state, wind_estimate=0.0, elapsed=0.0)
+          print("SOCP diagnostics:", controller.status_counts)
+          print("Physical rejection reasons:", controller.rejection_counts)
+          print("Plan/fallback counters:", controller.finite_candidate_count,
+                controller.invalid_candidate_count, controller.fallback_count)
           assert controller.solve_count >= 1
           assert controller.finite_candidate_count >= 1
           assert 0.0 <= throttle <= 1.0
