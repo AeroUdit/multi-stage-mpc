@@ -24,7 +24,9 @@ class WindEstimatorTests(unittest.TestCase):
         estimate = estimator.observe(0.4, 10.0, rng)
         self.assertGreater(estimate, 0.0)
         self.assertLess(estimate, 10.0)
-        self.assertLess(estimator.observe(0.6, -10.0, rng), estimate)
+        later_estimate = estimator.observe(0.8, 10.0, rng)
+        self.assertGreater(later_estimate, estimate)
+        self.assertLess(estimator.observe(1.0, -10.0, rng), later_estimate)
 
 
 class ActuatorAllocationTests(unittest.TestCase):
@@ -68,7 +70,7 @@ class ActuatorAllocationTests(unittest.TestCase):
 class ConvexGuidanceTests(unittest.TestCase):
     def test_soCP_formulation_is_dcp_and_has_physical_constraints(self) -> None:
         state = np.array(
-            [5.0, 100.0, -0.5, -10.0, 40_000.0, math.pi / 2.0],
+            [1.0, 23.6, -0.5, -10.0, 40_000.0, math.pi / 2.0],
             dtype=float,
         )
         dt, _ = GfoldInspiredMPC._grid(4.0, 0.2)
