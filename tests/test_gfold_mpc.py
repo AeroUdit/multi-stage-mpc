@@ -53,6 +53,17 @@ class ActuatorAllocationTests(unittest.TestCase):
             kata.MAX_GIMBAL_RATE * kata.SIMULATION_DT + 1e-10,
         )
 
+    def test_terminal_attitude_envelope_fades_to_touchdown_limit(self) -> None:
+        ground_limit = kata.terminal_attitude_tilt_limit(0.0)
+        handover_limit = kata.terminal_attitude_tilt_limit(
+            kata.TERMINAL_CONTROL_ALTITUDE
+        )
+        self.assertAlmostEqual(
+            ground_limit, math.radians(kata.LANDING_TILT_TOL_DEG), places=12
+        )
+        self.assertAlmostEqual(handover_limit, kata.MAX_TILT, places=12)
+        self.assertGreater(handover_limit, ground_limit)
+
     def test_emergency_guidance_is_not_zero_thrust_when_braking_is_needed(self) -> None:
         mass = 40_000.0
         state = np.array(
