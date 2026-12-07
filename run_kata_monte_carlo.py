@@ -230,8 +230,13 @@ def build_summary(
     completed = [row for row in rows if row["status"] == "completed"]
     errors = [row for row in rows if row["status"] == "simulation_error"]
     n = len(completed)
+    attempted = len(rows)
+    not_attempted = max(0, requested_runs - attempted)
     successes = sum(int(row["success"]) for row in completed)
     landed = sum(int(row["landed"]) for row in completed)
+    # Operational success counts simulation exceptions as unsuccessful attempts,
+    # while the conditional metric below describes only completed simulations.
+    operational_ci = wilson_interval(successes, attempted)
     solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
     total_solver_calls = sum(int(row["optimizer_solve_count"]) for row in completed)
@@ -263,21 +268,34 @@ def build_summary(
     return {
         "experiment": experiment_metadata(base_seed, requested_runs),
         "execution": {
+            "requested_trials": requested_runs,
+            "attempted_trials": attempted,
             "completed_trials": n,
             "simulation_errors": len(errors),
+            "not_attempted_trials": not_attempted,
             "elapsed_wall_time_s": elapsed_s,
             "mean_wall_time_per_completed_trial_s": elapsed_s / n if n else None,
         },
         "mission_success": {
             "successful_trials": successes,
-            "completed_trials_denominator": n,
-            "probability_percent": 100.0 * successes / n if n else None,
+            "attempted_trials_denominator": attempted,
+            "probability_percent": 100.0 * successes / attempted if attempted else None,
             "wilson_95_percent_confidence_interval_percent": (
+                [100.0 * operational_ci[0], 100.0 * operational_ci[1]]
+                if operational_ci is not None else None
+            ),
+            "conditional_on_completed_probability_percent": (
+                100.0 * successes / n if n else None
+            ),
+            "conditional_on_completed_denominator": n,
+            "conditional_on_completed_wilson_95_percent_confidence_interval_percent": (
                 [100.0 * ci[0], 100.0 * ci[1]] if ci is not None else None
             ),
             "landed_trials": landed,
             "landed_but_outside_success_criteria": landed - successes,
             "trials_not_landed": n - landed,
+            "simulation_errors_counted_as_operational_failures": len(errors),
+            "not_attempted_trials_excluded_from_both_rates": not_attempted,
         },
         "performance_metrics": {
             "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
@@ -329,9 +347,10 @@ def build_summary(
             for row in errors
         ],
         "interpretation_warning": (
-            "Report success probability with its confidence interval and solver diagnostics. "
-            "Simulation errors are excluded from the completed-trial denominator and listed "
-            "separately. These are simulation results, not flight validation."
+            "The primary operational success rate uses all attempted trials; simulation errors "
+            "count as unsuccessful operational outcomes. A separate conditional success rate is "
+            "reported for completed simulations only. Trials not attempted after interruption are "
+            "excluded from both denominators. These are simulation results, not flight validation."
         ),
     }
 
