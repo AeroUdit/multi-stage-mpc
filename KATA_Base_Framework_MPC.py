@@ -608,11 +608,13 @@ def allocate_rate_limited_thrust(
     # direction. Negative thrust is physically unavailable.
     required_thrust_accel = max(0.0, float(np.dot(request, achievable_axis)))
     available_thrust = max_reserve_preserving_thrust(mass, SIMULATION_DT)
-    available_accel = max(0.1, available_thrust / mass)
-    throttle = float(np.clip(required_thrust_accel / available_accel, 0.0, 1.0))
     tilt_command = float(np.clip(
         math.pi / 2.0 - theta_target, -MAX_TILT, MAX_TILT
     ))
+    if available_thrust <= 1e-9:
+        return 0.0, tilt_command
+    available_accel = available_thrust / mass
+    throttle = float(np.clip(required_thrust_accel / available_accel, 0.0, 1.0))
     return throttle, tilt_command
 
 
