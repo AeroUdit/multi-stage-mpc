@@ -454,11 +454,37 @@ class PoweredDescentMPC:
         try:
             candidate_array = np.asarray(candidate, dtype=float)
             candidate_objective = float(getattr(result, "fun", np.nan))
-            candidate_is_valid = (
+            controls_are_bounded = (
                 candidate_array.shape == initial.shape
+                and bool(np.all(candidate_array[0::2] >= -1e-9))
+                and bool(np.all(candidate_array[0::2] <= 1.0 + 1e-9))
+                and bool(np.all(candidate_array[1::2] >= -MAX_TILT - 1e-9))
+                and bool(np.all(candidate_array[1::2] <= MAX_TILT + 1e-9))
+            )
+            recomputed_objective = (
+                self._rollout_cost(
+                    candidate_array, observed_state, wind_estimate, t_go
+                )
+                if candidate_array.shape == initial.shape
                 and bool(np.all(np.isfinite(candidate_array)))
-                and bool(np.isfinite(candidate_objective))
+                else MPC_INVALID_OBJECTIVE
+            )
+            objective_consistent = (
+                bool(np.isfinite(candidate_objective))
                 and candidate_objective < MPC_INVALID_OBJECTIVE
+                and bool(np.isfinite(recomputed_objective))
+                and recomputed_objective < MPC_INVALID_OBJECTIVE
+                and math.isclose(
+                    candidate_objective,
+                    recomputed_objective,
+                    rel_tol=1e-7,
+                    abs_tol=1e-7,
+                )
+            )
+            candidate_is_valid = (
+                controls_are_bounded
+                and bool(np.all(np.isfinite(candidate_array)))
+                and objective_consistent
             )
         except (TypeError, ValueError, OverflowError):
             candidate_array = np.empty(0, dtype=float)
