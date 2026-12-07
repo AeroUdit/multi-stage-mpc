@@ -589,7 +589,7 @@ def save_average_trajectory_plot(
     ax = axes[2, 1]
     ax.axis("off")
     text_lines = [
-        f"Completed trials: {success_data['completed_trials_denominator']}",
+        f"Attempted trials: {success_data['attempted_trials_denominator']}",
         f"Successful landings: {success_data['successful_trials']}",
         f"Mission success: {success_data['probability_percent']:.2f}%"
         if success_data["probability_percent"] is not None else "Mission success: n/a",
@@ -598,6 +598,7 @@ def save_average_trajectory_plot(
         metric_line("Mean |landing offset|", "absolute_landing_offset_m", "m"),
         metric_line("Mean |touchdown vx|", "absolute_touchdown_vx_m_s", "m/s"),
         metric_line("Mean |touchdown vy|", "absolute_touchdown_vy_m_s", "m/s"),
+        metric_line("Wind estimation RMSE", "wind_estimation_rmse_m_s", "m/s"),
         metric_line("Mean fuel consumed", "fuel_consumed_kg", "kg"),
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
         metric_line("Mean flight duration", "flight_time_s", "s"),
@@ -768,7 +769,7 @@ def run_experiment(args: argparse.Namespace) -> int:
         print(
             f"Mission success probability: {success['probability_percent']:.2f}% "
             f"(95% Wilson CI: {low:.2f}%–{high:.2f}%; "
-            f"n={success['completed_trials_denominator']})"
+            f"n={success['attempted_trials_denominator']})"
         )
     print(f"Completed trials: {summary['execution']['completed_trials']}")
     print(f"Simulation errors: {summary['execution']['simulation_errors']}")
