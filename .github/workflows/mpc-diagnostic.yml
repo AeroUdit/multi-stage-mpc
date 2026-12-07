@@ -87,6 +87,29 @@ jobs:
           print("Fallback calls:", diagnostics["fallback_calls"])
           PY
 
+      - name: Validate fixed-seed regression replay
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("results/ci_failed_seed_replay_summary.json")
+          summary = json.loads(path.read_text(encoding="utf-8"))
+          execution = summary["execution"]
+          mission = summary["mission_success"]
+          diagnostics = summary["optimizer_diagnostics"]
+
+          assert execution["completed_trials"] == 6, execution
+          assert execution["simulation_errors"] == 0, execution
+          assert mission["successful_trials"] == 6, mission
+          assert diagnostics["failed_replans"] <= diagnostics["replan_requests"], diagnostics
+          assert diagnostics["solver_subproblem_accounting_gap"] == 0, diagnostics
+          print("Six selected baseline-failure seeds all passed on this controller revision.")
+          print("Mission success:", mission["probability_percent"])
+          print("Wind-estimator RMSE:",
+                summary["performance_metrics"]["wind_estimation_rmse_m_s"]["mean"])
+          PY
+
       - name: Upload diagnostic outputs
         uses: actions/upload-artifact@v4
         with:
