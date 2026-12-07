@@ -82,6 +82,8 @@ TARGET_TOUCHDOWN_SPEED = 1.8
 MAX_REFERENCE_DESCENT_SPEED = 90.0
 BRAKING_SAFETY_FRACTION = 0.45
 TERMINAL_VERTICAL_GAIN = 3.5
+TERMINAL_HORIZONTAL_POSITION_COEFFICIENT = 6.0
+TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT = 4.0
 FUEL_BURN_COST_WEIGHT = 0.002
 FUEL_RESERVE_COST_WEIGHT = 250.0
 
@@ -519,6 +521,25 @@ def mpc_update_interval_for_altitude(altitude: float) -> float:
     return 1.0
 
 
+def terminal_time_to_go(altitude: float, vertical_velocity: float, mass: float) -> float:
+    """Estimate terminal time using the same conservative braking profile."""
+    h = max(0.0, float(altitude))
+    target_speed = abs(target_descent_velocity(h, mass))
+    downward_speed = max(0.0, -float(vertical_velocity))
+    effective_speed = max(target_speed, downward_speed)
+    available_thrust = max_available_thrust(mass, SIMULATION_DT)
+    maximum_net_deceleration = max(
+        0.0, available_thrust / max(float(mass), 1.0) - G
+    )
+    safe_net_deceleration = BRAKING_SAFETY_FRACTION * maximum_net_deceleration
+    if safe_net_deceleration <= 1e-6:
+        return max(0.35, estimate_ballistic_time_to_go(h, vertical_velocity))
+    return max(
+        0.35,
+        (effective_speed - TARGET_TOUCHDOWN_SPEED) / safe_net_deceleration,
+    )
+
+
 def terminal_landing_controller(
     state: np.ndarray, wind_estimate: float = 0.0
 ) -> tuple[float, float]:
@@ -531,7 +552,11 @@ def terminal_landing_controller(
     x, y, vx, vy, mass, theta = state
     target_vy = target_descent_velocity(y, mass)
     desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
-    desired_ax = -0.55 * x - 1.00 * vx
+    time_to_go = terminal_time_to_go(y, vy, mass)
+    desired_ax = (
+        -TERMINAL_HORIZONTAL_POSITION_COEFFICIENT * x / (time_to_go ** 2)
+        -TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT * vx / time_to_go
+    )
 
     aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
     mass_safe = max(mass, 1.0)
