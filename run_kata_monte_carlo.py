@@ -197,7 +197,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "terminal_vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
             "terminal_horizontal_position_coefficient": kata.TERMINAL_HORIZONTAL_POSITION_COEFFICIENT,
             "terminal_horizontal_velocity_coefficient": kata.TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT,
-            "terminal_time_to_go_method": "mass-aware conservative braking-profile estimate",
+            "terminal_lateral_guidance": "proportional-derivative position/velocity feedback",
             "terminal_aerodynamic_force_compensation": True,
             "fuel_burn_cost_weight": kata.FUEL_BURN_COST_WEIGHT,
             "fuel_reserve_cost_weight": kata.FUEL_RESERVE_COST_WEIGHT,
