@@ -691,3 +691,67 @@ These papers do not prove that KATA-MPC is incorrect; they identify established 
 7. Run the automated workflow, the 10-trial same-seed diagnostic, and the six fixed-seed regression replay on the exact final commit. Only then begin a fresh 500-trial batch with immutable code and separate output paths.
 
 **Final audit disposition: NO-GO.** The v5 data may be retained as preliminary simulation evidence, with its assumptions stated. Do not use it as the final 500-trial RSI reliability result until the wind-information leak, terminal actuator allocation/rate consistency, fallback behaviour, and new regression tests have been addressed and validated.
+
+## Appendix J. G-FOLD-inspired sequential-convex guidance implementation
+
+**Development branch:** \`gfold-inspired-guidance-upgrade\`  
+**Status:** experimental implementation; automated and closed-loop validation pending  
+**Guidance module:** \`gfold_guidance.py\`
+
+### J.1 Design basis
+
+The original G-FOLD formulation is a finite-horizon, fuel-optimal powered-descent problem with translational point-mass dynamics, terminal landing constraints, a glideslope corridor, and explicit thrust magnitude / pointing constraints. It introduces an auxiliary thrust-magnitude variable \(\Gamma\), uses \(\|\mathbf T\|_2\leq\Gamma\), and sets mass depletion proportional to \(\Gamma\). The original work's convexification proof relies on its stated model and control assumptions; it must not be transferred to a different nonlinear plant without a separate proof.
+
+KATA's adaptation uses the same broad structure in 2-D, with a fixed candidate time of flight and a final-mass-maximization objective. It searches multiple time-of-flight candidates and performs sequential-convex refinements. For each interval, the model locally linearizes \(T/m\) around a reference mass and thrust, and freezes aerodynamic force and specific impulse around the reference trajectory. The resulting subproblem is expressed as an SOCP in CVXPY and solved by CLARABEL when installed, with SCS as a secondary solver.
+
+The adaptation is not the original JPL G-FOLD implementation, is not a direct transcription of its full problem, and does not inherit its lossless-convexification or global-optimality theorem. In particular, the local \(T/m\) approximation, frozen aerodynamics / Isp, finite time-of-flight search, and rate-limited attitude model are approximations that need nonlinear closed-loop validation.
+
+### J.2 Implemented constraint structure
+
+The current conic problem contains:
+
+- Initial position, velocity and mass boundary conditions.
+- Discrete translational dynamics including gravity and reference-frozen aerodynamic acceleration.
+- Variable-mass depletion \`m[k+1] = m[k] - dt * Gamma[k] / (Isp[k] * g0)\`.
+- Thrust epigraph \`norm(T[k], 2) <= Gamma[k]\`.
+- Maximum thrust and maximum thrust-acceleration constraints.
+- Thrust pointing cone \`T_y[k] >= cos(35 deg) * Gamma[k]\`.
+- Dry-mass and non-increasing-mass checks.
+- A 10-degree glide-slope corridor on approach nodes; the terminal node is governed by explicit terminal constraints so that minimum-landing-error relaxation can actually move the touchdown point.
+- A 250 m/s path-speed ceiling.
+- Linearized thrust-direction slew constraints derived from the 20-degree/s rate limit.
+- Strict terminal position / velocity constraints, followed by a separate minimum-terminal-error relaxation if no strict candidate is feasible.
+
+The controller chooses among strict candidates by maximum predicted final mass. A relaxed terminal candidate is marked separately from a strict landing-feasible candidate; it must not be interpreted as a guaranteed successful landing.
+
+### J.3 Closed-loop implementation changes
+
+The simulation now:
+1. Keeps the true OU wind state inside the plant.
+2. Generates a noisy wind-sensor measurement (assumed 5 m/s standard deviation).
+3. Uses a first-order filtered wind estimate (assumed 1 s time constant) in guidance.
+4. Replans at a control interval consistent with the first interval of the optimized mesh.
+5. Uses an actuator-aware terminal allocator which computes throttle against the rate-limited achievable thrust direction and prioritizes vertical braking when lateral requests are infeasible.
+6. Invokes the state-feedback backup on invalid conic solutions and recomputes it every plant integration step until the next successful plan.
+7. Records wind-estimation RMSE and maximum absolute estimation error in the Monte Carlo CSV and JSON.
+
+The wind sensor and filter values are simulation assumptions for sensitivity testing, not measured specifications of a real sensor. The current two-dimensional model still omits angular-rate dynamics, rigid-body attitude coupling, slosh, structural loads, engine-cluster behaviour, landing-leg contact, and a vehicle-calibrated aerodynamic database.
+
+### J.4 Current automated checks and decision
+
+The feature branch adds CI tests for:
+- Python compilation of the SOCP guidance module.
+- A vertical powered-descent conic smoke test and physical command bounds.
+- Actuator-aware backup command bounds.
+- Non-identity behaviour of the filtered wind estimator.
+- Operational and conditional Monte Carlo denominators, including wind-estimation telemetry.
+
+Passing these checks only establishes that the tested code paths execute and return bounded numerical outputs. It does not establish the probability of landing success, robustness over a wide entry envelope, or real-flight suitability. The time-of-flight search is finite and the conic model uses sequential approximations; closed-loop simulation must still verify the final nonlinear plant response.
+
+**Readiness remains NO-GO for the 500-trial RSI reliability dataset** until the pull-request workflow passes, the same-seed 10-trial diagnostic and six selected failure-seed regression replay are completed on the exact commit, all failures are inspected, and the resulting nonlinear closed-loop trajectories satisfy the stated acceptance criteria. The prior v5 10/10 and 6/6 results belong to the old source revision and must not be presented as results for this G-FOLD-inspired controller.
+
+### J.5 Primary references
+
+- Açıkmeşe, Casoliva, Carson and Blackmore, “G-FOLD: A Real-Time Implementable Fuel Optimal Large Divert Guidance Algorithm for Planetary Pinpoint Landing,” *Concepts and Approaches for Mars Exploration*, 2012. [Paper](https://www.researchgate.net/publication/258676350_G-FOLD_A_Real-Time_Implementable_Fuel_Optimal_Large_Divert_Guidance_Algorithm_for_Planetary_Pinpoint_Landing).
+- Açıkmeşe and Ploen, “Convex Programming Approach to Powered Descent Guidance for Mars Landing,” *Journal of Guidance, Control, and Dynamics*, 2007. [DOI](https://doi.org/10.2514/1.27553).
+- “Robust optimal powered descent guidance via model predictive convex programming,” *Aerospace Science and Technology*, 2025. [Article](https://www.sciencedirect.com/science/article/pii/S1270963825000719).
