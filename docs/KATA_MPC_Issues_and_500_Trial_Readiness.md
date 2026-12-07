@@ -731,7 +731,7 @@ The simulation now:
 2. Generates a noisy wind-sensor measurement (assumed 5 m/s standard deviation).
 3. Uses a first-order filtered wind estimate (assumed 1 s time constant) in guidance.
 4. Replans at a control interval consistent with the first interval of the optimized mesh.
-5. Uses an actuator-aware terminal allocator which computes throttle against the rate-limited achievable thrust direction and prioritizes vertical braking when lateral requests are infeasible.
+5. Uses an actuator-aware state-feedback allocator as the backup. The SOCP planner remains active through touchdown; the backup computes throttle against the rate-limited achievable thrust direction and prioritizes vertical braking when lateral requests are infeasible.
 6. Invokes the state-feedback backup on invalid conic solutions and recomputes it every plant integration step until the next successful plan.
 7. Records wind-estimation RMSE and maximum absolute estimation error in the Monte Carlo CSV and JSON.
 
@@ -741,7 +741,18 @@ The wind sensor and filter values are simulation assumptions for sensitivity tes
 
 The simulation now records the final thrust-axis angle and includes a provisional 10-degree-from-vertical limit in the 2-D mission-success test. The Monte Carlo CSV and summary report touchdown attitude error separately. This closes the earlier omission of any attitude check at the point-mass level, but it does not add rigid-body angular-rate dynamics or demonstrate a mechanically safe landing posture. The 10-degree threshold is a stated study assumption and should be justified against the modeled lander geometry before publication.
 
-### J.5 Current automated checks and decision
+### J.5 Solver and Monte Carlo diagnostic accounting
+
+Each top-level replan request is counted separately from the multiple conic subproblems it may evaluate across candidate times of flight and sequential-convex refinements. The Monte Carlo output therefore distinguishes:
+- requested replans, usable returned plans, and failed replans;
+- strict terminal-feasible plans and relaxed minimum-terminal-error plans;
+- conic subproblem status counts, physically accepted candidates, and rejected candidates;
+- backup activations per failed replan;
+- a conic-subproblem accounting gap, which should be zero.
+
+A relaxed terminal plan can be used to continue guidance, but its predicted touchdown state does not necessarily meet the mission acceptance limits. The trial still succeeds only if the nonlinear plant actually meets the final position, velocity, and provisional touchdown-attitude conditions.
+
+### J.6 Current automated checks and decision
 
 The feature branch adds CI tests for:
 - Python compilation of the SOCP guidance module.
@@ -754,7 +765,7 @@ Passing these checks only establishes that the tested code paths execute and ret
 
 **Readiness remains NO-GO for the 500-trial RSI reliability dataset** until the pull-request workflow passes, the same-seed 10-trial diagnostic and six selected failure-seed regression replay are completed on the exact commit, all failures are inspected, and the resulting nonlinear closed-loop trajectories satisfy the stated acceptance criteria. The prior v5 10/10 and 6/6 results belong to the old source revision and must not be presented as results for this G-FOLD-inspired controller.
 
-### J.6 Primary references
+### J.7 Primary references
 
 - Açıkmeşe, Casoliva, Carson and Blackmore, “G-FOLD: A Real-Time Implementable Fuel Optimal Large Divert Guidance Algorithm for Planetary Pinpoint Landing,” *Concepts and Approaches for Mars Exploration*, 2012. [Paper](https://www.researchgate.net/publication/258676350_G-FOLD_A_Real-Time_Implementable_Fuel_Optimal_Large_Divert_Guidance_Algorithm_for_Planetary_Pinpoint_Landing).
 - Açıkmeşe and Ploen, “Convex Programming Approach to Powered Descent Guidance for Mars Landing,” *Journal of Guidance, Control, and Dynamics*, 2007. [DOI](https://doi.org/10.2514/1.27553).
