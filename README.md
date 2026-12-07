@@ -59,7 +59,7 @@ The solver checks three candidate times based on the current ballistic time-to-g
 
 **Wind estimate:** the plant has an Ornstein–Uhlenbeck horizontal wind disturbance. Guidance no longer receives the hidden plant wind state. It receives a synthetic sensor measurement with 5 m/s standard deviation, 0.4 s delay and a 1 s low-pass filter. These are explicit *simulation stress assumptions*, not validated specifications for a real sensor.
 
-**Terminal allocator:** the desired thrust direction is clipped to the 35° cone and to the direction reachable under the gimbal-rate limit before throttle is calculated. When the lateral demand cannot be met, the allocator prioritises vertical braking.
+**Terminal allocator:** the desired thrust direction is clipped to the 35° cone and to the direction reachable under the gimbal-rate limit before throttle is calculated. When the lateral demand cannot be met, the allocator prioritises vertical braking. Between the 100 m handover and contact, the terminal law progressively reduces its permitted lateral thrust direction from 35° to the 5° touchdown-attitude limit, allowing the attitude to return toward vertical.
 
 **Emergency backup:** an infeasible or invalid SOCP result invokes a bounded, state-based braking/landing feedback law. It recomputes the command from the current state and wind estimate rather than reusing a stale command or silently defaulting to zero throttle. This is a simulation fallback, not a certified abort system.
 
