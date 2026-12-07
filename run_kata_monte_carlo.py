@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import scipy
+import cvxpy
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
@@ -46,6 +47,7 @@ CSV_FIELDS = [
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
+    "wind_estimation_rmse_m_s", "wind_estimation_max_abs_error_m_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
@@ -98,6 +100,8 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "fuel_remaining_kg": fuel_remaining,
         "fuel_consumed_kg": max(0.0, initial_fuel - fuel_remaining),
         "flight_time_s": float(result.flight_time),
+        "wind_estimation_rmse_m_s": float(result.wind_estimation_rmse),
+        "wind_estimation_max_abs_error_m_s": float(result.wind_estimation_max_abs_error),
         "final_altitude_m": float(result.final_altitude),
         "optimizer_nonconvergence_flags": int(result.optimizer_failures),
         "optimizer_solve_count": int(result.optimizer_solve_count),
@@ -166,6 +170,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "numpy_version": np.__version__,
             "scipy_version": scipy.__version__,
             "matplotlib_version": matplotlib.__version__,
+            "cvxpy_version": cvxpy.__version__,
         },
         "driver": "run_kata_monte_carlo.py",
         "base_random_seed": base_seed,
@@ -179,6 +184,9 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
         "disturbances": {
             "wind_stationary_std_m_s": kata.WIND_STD,
             "wind_correlation_time_s": kata.WIND_CORRELATION_TIME,
+            "wind_observation_model": "noisy scalar wind sensor plus first-order low-pass estimate",
+            "wind_sensor_measurement_std_m_s": kata.WIND_SENSOR_STD,
+            "wind_estimator_time_constant_s": kata.WIND_ESTIMATOR_TIME_CONSTANT,
             "sensor_position_std_m": kata.SENSOR_POSITION_STD,
             "sensor_velocity_std_m_s": kata.SENSOR_VELOCITY_STD,
         },
@@ -204,13 +212,19 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "reserve_is_soft_target": True,
         },
         "optimizer_configuration": {
-            "method": "L-BFGS-B",
-            "maxiter": kata.MPC_OPTIMIZER_MAXITER,
-            "ftol": kata.MPC_OPTIMIZER_FTOL,
-            "gtol": kata.MPC_OPTIMIZER_GTOL,
-            "eps": kata.MPC_OPTIMIZER_EPS,
-            "maxls": kata.MPC_OPTIMIZER_MAXLS,
-            "jacobian": "SciPy forward finite differences (jac=None)",
+            "method": "G-FOLD-inspired sequential convex programming (SOCP)",
+            "convex_model": "CVXPY with CLARABEL when available; SCS fallback",
+            "horizon_intervals": 40,
+            "successive_convexification_iterations": 2,
+            "initial_time_of_flight_search_multipliers": [1.35, 1.65, 1.95],
+            "thrust_margin_fraction": 0.98,
+            "glideslope_half_angle_deg": 10.0,
+            "terminal_guidance": "actuator-aware feedback with thrust-cone and slew-rate allocation",
+            "wind_estimation": "noisy sensor measurement, first-order filtered; true plant wind is not passed to guidance",
+            "mass_model": "variable mass with local affine T/m linearization and altitude-frozen Isp per interval",
+            "aerodynamic_model": "drag/lift frozen on sequential-convexification reference trajectory",
+            "terminal_feasibility": "strict landing bounds first, then minimum-terminal-error relaxation with vehicle/path constraints retained",
+            "note": "This adaptation is not the original JPL G-FOLD and has no lossless-convexification/global-optimality guarantee for the nonlinear drag, variable-Isp, and actuator-coupled model.",
         },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
@@ -301,6 +315,8 @@ def build_summary(
             "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
             "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s")),
             "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s")),
+            "wind_estimation_rmse_m_s": metric_summary(values("wind_estimation_rmse_m_s")),
+            "wind_estimation_max_abs_error_m_s": metric_summary(values("wind_estimation_max_abs_error_m_s")),
             "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg")),
             "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg")),
             "flight_time_s": metric_summary(values("flight_time_s")),
