@@ -8,7 +8,7 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: NO-GO for the 500-trial Monte Carlo batch using the previous guidance law.** The first 43 completed trials of the proposed 500-run batch produced 6 touchdown-speed failures (37/43 mission successes). The earlier 10-trial diagnostic and its GO decision did not expose this failure mode. Appendix D records the partial baseline. Appendix E records the first corrective guidance revision and its limitations; subsequent appendices will supersede it as further validation is completed. The previous GO decision is superseded.
+**Current readiness decision: GO to start a new 500-trial Monte Carlo dataset using controller revision b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc.** This revision passed the same-seed 10-trial diagnostic (10/10 successes; 95% Wilson interval 72.25%–100%) and replayed all six original failure seeds successfully (6/6). The six replay cases are a regression test, not six additional independent trials. This GO decision authorizes a new data-collection run under the documented narrow initial-condition distribution; it does not establish a 100% underlying success probability or flight readiness. Preserve the earlier 43-trial baseline and keep its results separate from the new controller revision. Appendix H records the validation evidence and the exact run configuration.
 
 The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
 
@@ -558,4 +558,67 @@ The revised vertical braking profile prevents the propellant-exhaustion pattern 
 
 **Readiness decision: NO-GO.** A 60% mission success sample is not suitable as the final RSI Monte Carlo evidence, even though the optimizer success rate is 97.34% and the vertical touchdown performance is strong. The next candidate starts terminal feedback at 1,000 m and caps the descent-speed reference at 45 m/s to provide a longer lateral-control interval. That candidate requires its own ten-trial diagnostic and six-seed replay. Do not use this revision for the final 500-trial dataset.
 
+## Appendix H. Validated candidate for the replacement 500-trial dataset
 
+**Controller revision:** b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc  
+**Validation workflow:** [GitHub Actions run 47804006236](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47804006236)  
+**Artifact:** kata-mpc-10-trial-diagnostic (contains per-trial CSVs, summaries, plots, and NPZ trajectories)  
+**Base seed:** 20261206  
+**Runtime:** Python 3.12.16; NumPy 2.5.5; SciPy 1.18.1; Matplotlib 3.11.2
+
+### H.1 Final guidance configuration
+
+The candidate retains the thrust- and mass-aware braking envelope and soft reserve penalty. Its final-approach changes are:
+- Terminal feedback begins at 1,000 m rather than 60–250 m.
+- Maximum reference descent speed is capped at 45 m/s, followed by the thrust-aware braking envelope toward a 1.8 m/s touchdown target.
+- Lateral position and velocity feedback use proportional/derivative gains 0.20 and 0.85.
+- The terminal controller compensates the simulated aerodynamic force using the current wind estimate.
+- Fuel-use cost weight is 0.002; the nominal 2,000 kg reserve remains a soft MPC planning target, not a hard engine cutoff.
+
+The code also records initial conditions, exact source revision, runtime package versions, optimizer diagnostics, and optional per-trial state histories. The 500-trial dataset should be generated with trajectory logging enabled.
+
+### H.2 Same-seed ten-trial diagnostic
+
+| Metric | Result |
+|---|---:|
+| Completed simulations | 10 |
+| Successful simulated landings | 10 / 10 |
+| 95% Wilson interval | 72.25%–100.00% |
+| Simulation errors | 0 |
+| Mean absolute landing offset | 0.1901 m |
+| Maximum absolute landing offset | 0.4249 m |
+| Mean absolute touchdown horizontal speed | 0.0379 m/s |
+| Maximum absolute touchdown horizontal speed | 0.0799 m/s |
+| Mean absolute touchdown vertical speed | 1.8026 m/s |
+| Maximum absolute touchdown vertical speed | 1.8543 m/s |
+| Mean propellant consumed | 16,982.66 kg |
+| Mean propellant remaining | 7,017.34 kg |
+| Minimum propellant remaining | 5,900.82 kg |
+| Mean flight duration | 141.77 s |
+| Optimizer success rate | 99.18% |
+| Finite candidate calls | 489 / 489 |
+| Invalid candidates / fallback calls | 0 / 0 |
+| Solver non-convergence flags | 4 |
+
+All ten trials met all three mission criteria: absolute landing offset below 2 m, absolute horizontal touchdown speed below 3 m/s, and absolute vertical touchdown speed below 5 m/s. All four unsuccessful solver terminations were ABNORMAL line-search exits; they still returned finite candidates, and no fallback was used. Optimizer convergence and mission outcome are reported separately.
+
+### H.3 Regression replay of the six previous failure seeds
+
+| Trial index | Absolute landing offset | Absolute touchdown horizontal speed | Absolute touchdown vertical speed | Propellant remaining |
+|---:|---:|---:|---:|---:|
+| 12 | 0.057 m | 0.051 m/s | 1.812 m/s | 6,829.65 kg |
+| 15 | 0.178 m | 0.008 m/s | 1.822 m/s | 6,553.21 kg |
+| 31 | 0.083 m | 0.091 m/s | 1.744 m/s | 6,779.94 kg |
+| 37 | 0.146 m | 0.047 m/s | 1.758 m/s | 6,315.87 kg |
+| 38 | 0.011 m | 0.010 m/s | 1.811 m/s | 7,068.07 kg |
+| 40 | 0.332 m | 0.014 m/s | 1.818 m/s | 6,686.01 kg |
+
+All six fixed regression cases now pass. Their minimum remaining propellant was 6,315.87 kg. The six-seed replay is deliberately not combined with the random ten-trial sample to form a 16-trial success-rate estimate, because these cases were selected based on earlier failures.
+
+### H.4 Readiness decision and limits
+
+**GO for the replacement 500-trial Monte Carlo data collection using this exact controller revision.** The validation battery contains 10 new consecutive sample trials and successful replays of the six previously failing seeds. It is sufficient to begin the larger, final statistical experiment, but the 10-trial Wilson interval remains wide. The 500-trial outcome must be reported whether it contains successes or failures; do not tune the controller in the middle of that run.
+
+This is simulation validation under a narrow, documented entry-state distribution, a 2-D model, and the existing wind/sensor assumptions. It is not a full 6-DoF, engine-cluster, slosh, structural, or flight validation. The nominal reserve remains a soft objective, and no claim should be made that a hard 2,000 kg reserve is guaranteed.
+
+For the replacement data set, use separate output paths and record the source revision and runtime environment from the generated summary. Keep the interrupted 43-trial old-controller dataset as a distinct baseline. Never append new-revision data to the old CSV or quote the mixed results as one Monte Carlo sample.
