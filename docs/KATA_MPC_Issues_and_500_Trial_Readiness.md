@@ -779,7 +779,11 @@ Mission success now requires:
 - \(|v_{y,touchdown}|<5\) m/s.
 - Planar body/thrust-axis deviation from vertical below 5 degrees.
 
-### J.6 Required validation and interpretation
+### J.6 Ignition threshold correction
+
+The powered-descent trigger now estimates vertical stopping distance using the current one-step fuel-limited thrust, not the nominal full-tank thrust. It also projects the maximum 35-degree pointing demand into vertical braking authority and applies a 1.30 distance multiplier plus a 75 m margin. A unit test verifies that the threshold increases substantially as the vehicle approaches dry mass. This trigger is a conservative heuristic, not a formal reachable-set or propellant-feasibility guarantee.
+
+### J.7 Required validation and interpretation
 
 The new implementation adds unit tests for:
 
@@ -794,7 +798,7 @@ The GitHub Actions workflow compiles the new module and runs these tests, then r
 
 No Monte Carlo success metrics are stated in this appendix until those exact workflows have completed. A passing unit test demonstrates a local software property, not vehicle reliability. A ten-trial diagnostic is a screening test, not a reliable estimate of a high success probability. The 500-trial set must remain blocked until the new controller passes the diagnostic/replay, and all failures in the final set must be retained.
 
-### J.7 Research basis
+### J.8 Research basis
 
 The design choices are informed by:
 
