@@ -185,7 +185,24 @@ jobs:
           import math
           import numpy as np
           import KATA_Base_Framework_MPC as kata
-          from gfold_guidance import GfoldInspiredMPC
+          from gfold_guidance import (
+              GfoldInspiredMPC, linearized_thrust_over_mass
+          )
+
+          # The affine T/m model must be exact at its linearization point.
+          reference_thrust = np.array([120000.0, 480000.0])
+          reference_mass = 40000.0
+          exact_reference_acceleration = reference_thrust / reference_mass
+          linearized_reference_acceleration = linearized_thrust_over_mass(
+              reference_thrust, reference_mass,
+              reference_thrust, reference_mass
+          )
+          assert np.allclose(
+              linearized_reference_acceleration,
+              exact_reference_acceleration,
+              rtol=1e-12,
+              atol=1e-12,
+          )
 
           # A vertical recovery case isolates the longitudinal SOCP and
           # confirms that the convex solver returns a physically bounded plan.
