@@ -27,8 +27,9 @@ import KATA_Base_Framework_MPC as kata
 SOCP_INTERVAL_TARGET_S = 1.6
 SOCP_MAX_INTERVALS = 36
 SOCP_MIN_INTERVALS = 8
-SCVX_ITERATIONS = 3
+SCVX_ITERATIONS = 4
 SCVX_SLEW_TOL_RAD = math.radians(0.75)
+SCVX_AERO_CONVERGENCE_TOL_M_S2 = 1.0
 SCVX_MAX_SOLVER_ITERATIONS = 150
 TERMINAL_VELOCITY_TARGET = -kata.TARGET_TOUCHDOWN_SPEED
 TERMINAL_POSITION_TOL_M = 0.03
@@ -302,8 +303,9 @@ class GfoldInspiredMPC:
         dt, midpoints = self._grid(time_of_flight_s, control_period_s)
         reference_controls = self._warm_start(midpoints, elapsed_since_last_s)
         last_solution: dict[str, Any] | None = None
+        converged = False
 
-        for _ in range(SCVX_ITERATIONS):
+        for scvx_iteration in range(1, SCVX_ITERATIONS + 1):
             aero = self._reference_aerodynamics(
                 state0, reference_controls, dt, wind_estimate
             )
@@ -389,6 +391,16 @@ class GfoldInspiredMPC:
             ):
                 return None
 
+            updated_aero = self._reference_aerodynamics(
+                state0, controls, dt, wind_estimate
+            )
+            aero_residual = float(np.max(
+                np.linalg.norm(updated_aero - aero, axis=0)
+            ))
+            slew_consistent = self._slew_is_consistent(
+                controls, float(state0[kata.STATE_THETA]), dt
+            )
+
             last_solution = {
                 "controls": controls,
                 "midpoints": midpoints,
@@ -399,15 +411,25 @@ class GfoldInspiredMPC:
                 "v": v_values,
                 "terminal_position_error": terminal_position_error,
                 "terminal_velocity_error": terminal_velocity_error,
+                "aero_reference_residual_m_s2": aero_residual,
+                "successive_convexification_iterations": scvx_iteration,
                 "time_of_flight": float(time_of_flight_s),
             }
 
-            if self._slew_is_consistent(controls, float(state0[kata.STATE_THETA]), dt):
+            if (
+                slew_consistent
+                and aero_residual <= SCVX_AERO_CONVERGENCE_TOL_M_S2
+            ):
+                converged = True
                 return last_solution
             reference_controls = controls.copy()
 
-        return last_solution if last_solution is not None and self._slew_is_consistent(
-            last_solution["controls"], float(state0[kata.STATE_THETA]), dt
+        return last_solution if (
+            converged
+            and last_solution is not None
+            and self._slew_is_consistent(
+                last_solution["controls"], float(state0[kata.STATE_THETA]), dt
+            )
         ) else None
 
     def _allocate_first_command(
