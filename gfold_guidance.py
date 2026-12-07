@@ -269,6 +269,9 @@ class GfoldInspiredMPC:
         mass = cp.Variable(n + 1)
         thrust = cp.Variable((2, n))
         gamma = cp.Variable(n, nonneg=True)
+        # Endpoint thrust-axis commands. The thrust vector in each interval
+        # is constrained to the midpoint attitude achieved during that slew.
+        phi_command = cp.Variable(n)
 
         constraints: list[Any] = [
             r[:, 0] == np.array([state[k.STATE_X], state[k.STATE_Y]]),
@@ -350,11 +353,16 @@ class GfoldInspiredMPC:
                    - tbar[0] * (thrust[1, j] - tbar[1])) / q
             )
             phi_affine.append(phi_j)
-            phi_previous = phi0 if j == 0 else phi_affine[j - 1]
+            phi_previous_command = phi0 if j == 0 else phi_command[j - 1]
             max_angle_step = k.MAX_GIMBAL_RATE * dt
             constraints += [
-                phi_j - phi_previous <= max_angle_step,
-                phi_previous - phi_j <= max_angle_step,
+                phi_command[j] <= k.MAX_TILT,
+                phi_command[j] >= -k.MAX_TILT,
+                phi_command[j] - phi_previous_command <= max_angle_step,
+                phi_previous_command - phi_command[j] <= max_angle_step,
+                # With midpoint integration, the force orientation is the
+                # average of the beginning and end actuator angles.
+                phi_j == 0.5 * (phi_previous_command + phi_command[j]),
             ]
 
         constraints += [
@@ -424,14 +432,14 @@ class GfoldInspiredMPC:
             self.invalid_candidate_count += 1
             return None
 
-        values = (r.value, v.value, mass.value, thrust.value, gamma.value)
+        values = (r.value, v.value, mass.value, thrust.value, gamma.value, phi_command.value)
         if any(value is None for value in values):
             self.invalid_candidate_count += 1
             return None
-        rv, vv, mv, tv, gv = [
+        rv, vv, mv, tv, gv, phi_command_values = [
             np.asarray(value, dtype=float) for value in values
         ]
-        if not all(np.all(np.isfinite(value)) for value in (rv, vv, mv, tv, gv)):
+        if not all(np.all(np.isfinite(value)) for value in (rv, vv, mv, tv, gv, phi_command_values)):
             self.invalid_candidate_count += 1
             return None
 
@@ -442,9 +450,16 @@ class GfoldInspiredMPC:
         )
         gamma_gap = float(np.max(np.maximum(0.0, gv - thrust_norm)))
         phi = np.arctan2(tv[0], np.maximum(tv[1], 1e-6))
+        previous_commands = np.concatenate(([phi0], phi_command_values[:-1]))
+        midpoint_angle_error = float(np.max(np.abs(
+            phi - 0.5 * (previous_commands + phi_command_values)
+        )))
         slew_error = float(np.max(np.maximum(
-            0.0, np.abs(np.diff(np.concatenate(([phi0], phi))))
+            0.0, np.abs(np.diff(np.concatenate(([phi0], phi_command_values))))
             - k.MAX_GIMBAL_RATE * dt
+        )))
+        command_angle_error = float(np.max(np.maximum(
+            0.0, np.abs(phi_command_values) - k.MAX_TILT
         )))
         checks = {
             "dry_mass_floor": mass_min >= k.DRY_MASS - 1e-2,
@@ -457,6 +472,8 @@ class GfoldInspiredMPC:
             "gamma_nonnegative": bool(np.all(gv >= -1e-5)),
             "thrust_epigraph": gamma_gap <= 100.0,
             "gimbal_slew": slew_error <= math.radians(1.0),
+            "midpoint_attitude_allocation": midpoint_angle_error <= math.radians(1.0),
+            "gimbal_command_limit": command_angle_error <= math.radians(0.1),
             "nonnegative_altitude": bool(np.all(rv[1, :] >= -1e-2)),
             "path_speed": bool(np.max(np.linalg.norm(vv, axis=0)) <= self.maximum_path_speed + 0.1),
             "terminal_position": abs(float(rv[0, -1])) <= (
@@ -495,6 +512,7 @@ class GfoldInspiredMPC:
             "mass": mv,
             "thrust": tv,
             "phi": phi,
+            "phi_command": phi_command_values,
             "dt": np.array([dt], dtype=float),
             "terminal": terminal,
             "terminal_feasible": terminal_feasible,
@@ -504,6 +522,7 @@ class GfoldInspiredMPC:
             "solver": self.last_solver,
             "gamma_gap_n": gamma_gap,
             "max_slew_error_rad": slew_error,
+            "max_midpoint_attitude_error_rad": midpoint_angle_error,
         }
         self.finite_candidate_count += 1
         self.successful_solves += int(status == cp.OPTIMAL)
@@ -630,7 +649,7 @@ class GfoldInspiredMPC:
             thrust_magnitude / max(max_thrust, 1e-6), 0.0, 1.0
         ))
         tilt = float(np.clip(
-            math.atan2(float(thrust_first[0]), max(1e-6, float(thrust_first[1]))),
+            selected["phi_command"][0],
             -k.MAX_TILT,
             k.MAX_TILT,
         ))
