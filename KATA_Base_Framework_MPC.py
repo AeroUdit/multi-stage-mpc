@@ -179,6 +179,15 @@ def max_available_thrust(mass: float, dt: float) -> float:
     return max(0.0, min(F_MAX, acceleration_limited, fuel_limited))
 
 
+def max_reserve_preserving_thrust(mass: float, dt: float) -> float:
+    """Maximum commanded thrust while retaining the nominal reserve fuel."""
+    usable_fuel = max(
+        0.0, float(mass) - DRY_MASS - RESERVE_FUEL_START
+    )
+    fuel_limited = usable_fuel * ISP_SEA * G0 / max(float(dt), 1e-6)
+    return min(max_available_thrust(float(mass), dt), fuel_limited)
+
+
 def state_derivative(
     state: np.ndarray,
     throttle: float,
@@ -248,7 +257,7 @@ def target_descent_velocity(altitude: float, mass: Optional[float] = None) -> fl
         DRY_MASS + MAIN_FUEL_START + RESERVE_FUEL_START
         if mass is None else max(float(mass), DRY_MASS)
     )
-    available_thrust = max_available_thrust(vehicle_mass, SIMULATION_DT)
+    available_thrust = max_reserve_preserving_thrust(vehicle_mass, SIMULATION_DT)
     maximum_net_deceleration = max(
         0.0, available_thrust / max(vehicle_mass, 1.0) - G
     )
