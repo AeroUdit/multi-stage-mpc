@@ -6,6 +6,15 @@ on:
     branches: [main]
     paths:
       - "KATA_Base_Framework_MPC.py"
+      - "gfold_mpc.py"
+      - "run_kata_monte_carlo.py"
+      - "requirements.txt"
+      - ".github/workflows/mpc-diagnostic.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "KATA_Base_Framework_MPC.py"
+      - "gfold_mpc.py"
       - "run_kata_monte_carlo.py"
       - "requirements.txt"
       - ".github/workflows/mpc-diagnostic.yml"
@@ -13,7 +22,7 @@ on:
 jobs:
   diagnostic:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
