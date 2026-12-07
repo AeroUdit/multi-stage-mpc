@@ -9,6 +9,7 @@ Isp, and thrust-to-mass dynamics are handled by sequential convexification.
 """
 
 import math
+import time
 from typing import Any
 
 import cvxpy as cp
@@ -55,8 +56,9 @@ class GfoldInspiredMPC:
 
         self.solve_count = 0
         self.successful_solves = 0
-        self.total_nfev = 0
+        self.total_nfev = 0  # Conic solvers do not expose a comparable nfev count.
         self.total_nit = 0
+        self.total_solver_time_s = 0.0
         self.status_counts: dict[str, int] = {}
         self.finite_candidate_count = 0
         self.fallback_count = 0
@@ -410,6 +412,7 @@ class GfoldInspiredMPC:
 
         problem = cp.Problem(objective, constraints)
         status = "solver_exception"
+        solver_start = time.perf_counter()
         try:
             if "CLARABEL" in cp.installed_solvers():
                 self.last_solver = "CLARABEL"
@@ -434,6 +437,8 @@ class GfoldInspiredMPC:
             status = str(problem.status)
         except Exception as exc:
             status = f"solver_exception:{type(exc).__name__}"
+        finally:
+            self.total_solver_time_s += time.perf_counter() - solver_start
 
         self.solve_count += 1
         self.status_counts[status] = self.status_counts.get(status, 0) + 1
