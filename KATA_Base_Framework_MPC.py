@@ -534,13 +534,20 @@ def coast_guidance(state: np.ndarray) -> float:
 
 
 def ignition_threshold(state: np.ndarray) -> float:
-    """Mass-aware vertical braking-distance estimate with a safety margin."""
+    """Conservative mass/fuel-aware vertical braking distance.
+
+    Use the actually available one-step thrust limit and assume the engine may
+    need to operate at the maximum allowed tilt while also correcting downrange
+    error. This triggers earlier than a vertical-only, full-tank estimate.
+    """
     mass = max(float(state[STATE_M]), DRY_MASS)
-    thrust_accel = min(F_MAX / mass, TARGET_MAX_G * G)
-    net_deceleration = max(0.5, thrust_accel - G)
+    available_thrust = max_available_thrust(mass, SIMULATION_DT)
+    thrust_accel = available_thrust / mass
+    available_vertical_accel = thrust_accel * math.cos(MAX_TILT)
+    net_deceleration = max(0.5, available_vertical_accel - G)
     downward_speed = max(0.0, -float(state[STATE_VY]))
     stopping_distance = downward_speed**2 / (2.0 * net_deceleration)
-    return 1.15 * stopping_distance + 50.0
+    return 1.30 * stopping_distance + 75.0
 
 
 def mpc_update_interval_for_altitude(altitude: float) -> float:
