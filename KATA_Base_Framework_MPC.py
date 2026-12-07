@@ -5,6 +5,7 @@ import argparse
 import csv
 import math
 import sys
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -47,6 +48,8 @@ MAX_GIMBAL_RATE_DEG_S = 20.0
 
 WIND_STD = 15.0                 # horizontal wind velocity standard deviation (m/s)
 WIND_CORRELATION_TIME = 5.0     # s, Ornstein-Uhlenbeck gust correlation time
+WIND_SENSOR_STD = 5.0           # m/s, assumed wind-sensor measurement noise for stress tests
+WIND_SENSOR_DELAY = 0.4         # s, assumed wind-sensor/estimator latency
 SENSOR_POSITION_STD = 0.5       # m
 SENSOR_VELOCITY_STD = 0.05      # m/s
 
@@ -74,10 +77,11 @@ MAX_FLIGHT_TIME = 240.0         # s
 LANDING_X_TOL = 2.0              # m
 LANDING_VX_TOL = 3.0             # m/s
 LANDING_VY_TOL = 5.0             # m/s
+LANDING_TILT_TOL_DEG = 5.0        # deg from vertical at touchdown (2-D attitude proxy)
 
 # Landing guidance: use a thrust-aware braking envelope instead of a slow
 # low-altitude descent schedule that can demand prolonged propellant use.
-TERMINAL_CONTROL_ALTITUDE = 1_000.0
+TERMINAL_CONTROL_ALTITUDE = 100.0
 TARGET_TOUCHDOWN_SPEED = 1.8
 MAX_REFERENCE_DESCENT_SPEED = 45.0
 BRAKING_SAFETY_FRACTION = 0.45
@@ -108,6 +112,7 @@ class SimulationResult:
     landing_x: float
     landing_vx: float
     landing_vy: float
+    landing_theta: float
     fuel_remaining: float
     flight_time: float
     final_altitude: float
@@ -555,36 +560,110 @@ def terminal_lateral_acceleration(x: float, vx: float) -> float:
     )
 
 
-def terminal_landing_controller(
-    state: np.ndarray, wind_estimate: float = 0.0
+def allocate_rate_limited_thrust(
+    state: np.ndarray,
+    desired_ax: float,
+    desired_ay: float,
+    wind_estimate: float = 0.0,
+    control_period_s: float = SIMULATION_DT,
 ) -> tuple[float, float]:
-    """Low-altitude feedback law for the final approach.
+    """Allocate thrust on the actually reachable pointing/rate-limited axis.
 
-    The controller tracks the thrust-aware vertical braking reference,
-    damps lateral position/velocity, and compensates the estimated aerodynamic
-    force so the requested inertial acceleration includes the wind disturbance.
+    Vertical braking is prioritised when the requested acceleration lies
+    outside the thrust cone or the gimbal cannot reach the requested angle.
+    Throttle is calculated *after* angle and rate saturation, using the
+    predicted mid-step thrust direction. This avoids calculating throttle for
+    a vector that the actuator cannot produce.
     """
-    x, y, vx, vy, mass, theta = state
+    x, y, vx, vy, mass, theta = [float(value) for value in state]
+    del x
+    mass_safe = max(mass, DRY_MASS)
+    aero = get_aero_forces(vx, vy, y, theta, float(wind_estimate))
+    required_x = float(desired_ax) - float(aero[0]) / mass_safe
+    required_y = G + float(desired_ay) - float(aero[1]) / mass_safe
+
+    desired_tilt = math.atan2(required_x, max(required_y, 1e-6))
+    desired_tilt = float(np.clip(desired_tilt, -MAX_TILT, MAX_TILT))
+    current_tilt = math.pi / 2.0 - theta
+    reachable_delta = MAX_GIMBAL_RATE * max(SIMULATION_DT, float(control_period_s))
+    commanded_tilt = float(np.clip(
+        desired_tilt,
+        current_tilt - reachable_delta,
+        current_tilt + reachable_delta,
+    ))
+    commanded_tilt = float(np.clip(commanded_tilt, -MAX_TILT, MAX_TILT))
+
+    theta_target = math.pi / 2.0 - commanded_tilt
+    actual_step = float(np.clip(
+        theta_target - theta,
+        -MAX_GIMBAL_RATE * SIMULATION_DT,
+        MAX_GIMBAL_RATE * SIMULATION_DT,
+    ))
+    theta_mid = theta + 0.5 * actual_step
+    vertical_direction = max(0.25, math.sin(theta_mid))
+
+    # If the requested vector is unsaturated, this equals its magnitude.
+    # Under pointing/rate saturation, it preserves the demanded vertical
+    # thrust component rather than silently losing braking authority.
+    required_thrust_accel = max(0.0, required_y / vertical_direction)
+    available_thrust = max_available_thrust(mass_safe, SIMULATION_DT)
+    available_accel = available_thrust / mass_safe
+    throttle = float(np.clip(
+        required_thrust_accel / max(available_accel, 1e-6), 0.0, 1.0
+    ))
+    return throttle, commanded_tilt
+
+
+def terminal_landing_controller(
+    state: np.ndarray,
+    wind_estimate: float = 0.0,
+    control_period_s: float = SIMULATION_DT,
+) -> tuple[float, float]:
+    """Rate-limited terminal feedback with vertical braking priority."""
+    x, y, vx, vy, mass, theta = [float(value) for value in state]
+    del theta
     target_vy = target_descent_velocity(y, mass)
     desired_ay = TERMINAL_VERTICAL_GAIN * (target_vy - vy)
     desired_ax = terminal_lateral_acceleration(x, vx)
+    return allocate_rate_limited_thrust(
+        state, desired_ax, desired_ay, wind_estimate, control_period_s
+    )
 
-    aero = get_aero_forces(vx, vy, y, theta, wind_estimate)
-    mass_safe = max(mass, 1.0)
-    required_vertical_thrust_accel = max(
-        0.5, G + desired_ay - float(aero[1]) / mass_safe
+
+def emergency_guidance_controller(
+    state: np.ndarray,
+    wind_estimate: float = 0.0,
+    control_period_s: float = SIMULATION_DT,
+) -> tuple[float, float]:
+    """Bounded backup braking law used whenever the SOCP is invalid/infeasible.
+
+    It is not a certified abort system. It recomputes a thrust command from the
+    current state and current estimated wind; it never defaults to zero thrust
+    or reuses a stale optimizer command.
+    """
+    x, y, vx, vy, mass, theta = [float(value) for value in state]
+    del theta
+    target_vy = target_descent_velocity(y, mass)
+    available_thrust = max_available_thrust(max(mass, DRY_MASS), SIMULATION_DT)
+    available_accel = available_thrust / max(mass, DRY_MASS)
+    max_net_accel = max(0.0, available_accel - G)
+
+    desired_ay = float(np.clip(
+        2.0 * (target_vy - vy),
+        -G + 0.5,
+        max_net_accel,
+    ))
+    if vy < target_vy:
+        # Enforce the kinematic deceleration needed to reach the speed envelope.
+        stopping_distance = max(5.0, float(y) - 5.0)
+        required_deceleration = max(
+            0.0, (vy * vy - target_vy * target_vy) / (2.0 * stopping_distance)
+        )
+        desired_ay = max(desired_ay, min(max_net_accel, required_deceleration))
+    desired_ax = terminal_lateral_acceleration(x, vx)
+    return allocate_rate_limited_thrust(
+        state, desired_ax, desired_ay, wind_estimate, control_period_s
     )
-    required_horizontal_thrust_accel = desired_ax - float(aero[0]) / mass_safe
-    required_accel = math.hypot(
-        required_horizontal_thrust_accel, required_vertical_thrust_accel
-    )
-    available_thrust = max_available_thrust(mass, SIMULATION_DT)
-    available_accel = max(0.1, available_thrust / max(mass, 1.0))
-    throttle = float(np.clip(required_accel / available_accel, 0.0, 1.0))
-    tilt = math.atan2(
-        required_horizontal_thrust_accel, required_vertical_thrust_accel
-    )
-    return throttle, float(np.clip(tilt, -MAX_TILT, MAX_TILT))
 
 
 def update_wind(wind_x: float, dt: float, rng: np.random.Generator) -> float:
@@ -609,18 +688,41 @@ def run_single_simulation(
     mass = DRY_MASS + total_fuel
     state = np.array([x, y, vx, vy, mass, math.pi / 2.0], dtype=float)
 
-    controller = PoweredDescentMPC()
+    from gfold_mpc import GfoldInspiredMPC
+
+    controller = GfoldInspiredMPC()
     ignited = False
     throttle_command = 0.0
     tilt_command = 0.0
     next_mpc_update = 0.0
     wind_x = float(rng.normal(0.0, WIND_STD))
+    wind_measurement_history: deque[tuple[float, float]] = deque()
+    wind_estimate = 0.0
     optimizer_failures = 0
     elapsed = 0.0
     # Include the exact initial state so ensemble trajectories share a common start.
     history: list[np.ndarray] = [state.copy()] if keep_trajectory else []
 
     while state[STATE_Y] > 0.0 and elapsed < MAX_FLIGHT_TIME:
+        # Delayed, noisy wind-sensor samples. The guidance computer never sees
+        # the plant's hidden true wind state directly.
+        wind_measurement_history.append((
+            elapsed, wind_x + float(rng.normal(0.0, WIND_SENSOR_STD))
+        ))
+        delayed_measurement_time = elapsed - WIND_SENSOR_DELAY
+        while (
+            len(wind_measurement_history) > 1
+            and wind_measurement_history[1][0] <= delayed_measurement_time
+        ):
+            wind_measurement_history.popleft()
+        if (
+            wind_measurement_history
+            and wind_measurement_history[0][0] <= delayed_measurement_time
+        ):
+            wind_estimate = float(wind_measurement_history[0][1])
+        else:
+            wind_estimate = 0.0
+
         # Noisy navigation solution available to the guidance computer.
         observed = state.copy()
         observed[STATE_X] += float(rng.normal(0.0, SENSOR_POSITION_STD))
@@ -647,14 +749,24 @@ def run_single_simulation(
             throttle_command = 0.0
             tilt_command = coast_guidance(observed)
         elif observed[STATE_Y] <= TERMINAL_CONTROL_ALTITUDE:
-            throttle_command, tilt_command = terminal_landing_controller(observed, wind_x)
+            throttle_command, tilt_command = terminal_landing_controller(
+                observed, wind_estimate, SIMULATION_DT
+            )
         elif elapsed + 1e-9 >= next_mpc_update:
-            throttle_command, tilt_command = controller.solve(observed, wind_x)
+            control_period = mpc_update_interval_for_altitude(observed[STATE_Y])
+            estimated_tgo = estimate_ballistic_time_to_go(
+                float(observed[STATE_Y]), float(observed[STATE_VY])
+            )
+            control_period = min(
+                control_period,
+                max(SIMULATION_DT, 0.25 * estimated_tgo),
+            )
+            throttle_command, tilt_command = controller.solve(
+                observed, wind_estimate, elapsed, control_period
+            )
             if not controller.last_success:
                 optimizer_failures += 1
-            next_mpc_update = elapsed + mpc_update_interval_for_altitude(
-                observed[STATE_Y]
-            )
+            next_mpc_update = elapsed + control_period
 
         wind_x = update_wind(wind_x, SIMULATION_DT, rng)
         previous_state = state.copy()
@@ -694,6 +806,7 @@ def run_single_simulation(
         and abs(landing_x) < LANDING_X_TOL
         and abs(landing_vx) < LANDING_VX_TOL
         and abs(landing_vy) < LANDING_VY_TOL
+        and abs(math.degrees(state[STATE_THETA] - math.pi / 2.0)) < LANDING_TILT_TOL_DEG
     )
 
     trajectory_array = np.asarray(history) if keep_trajectory else None
@@ -705,6 +818,7 @@ def run_single_simulation(
         landing_x=landing_x,
         landing_vx=landing_vx,
         landing_vy=landing_vy,
+        landing_theta=float(state[STATE_THETA]),
         fuel_remaining=fuel_remaining,
         flight_time=elapsed,
         final_altitude=float(max(0.0, state[STATE_Y])),
