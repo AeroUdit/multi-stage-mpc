@@ -178,9 +178,16 @@ class GfoldPoweredDescentMPC:
         control_hold_time_s: float = kata.MPC_UPDATE_INTERVAL,
     ) -> tuple[GfoldSolution | None, str, int]:
         hold_time = max(0.2, float(control_hold_time_s))
-        n = min(48, max(6, int(math.ceil(float(tf) / hold_time))))
+        # Make every prediction node exactly one guidance hold long. Without
+        # this, a capped node count can make the first planned thrust vector
+        # represent a different duration from the command actually held by
+        # the simulator. The candidate final time is quantised upward to this
+        # grid; the summary records that actual quantised time.
+        n = max(6, int(math.ceil(float(tf) / hold_time)))
+        n = min(96, n)
+        tf = n * hold_time
         self._active_nodes = n
-        dt = float(tf) / n
+        dt = hold_time
         if not math.isfinite(dt) or dt <= 0.0:
             return None, "invalid_time_grid", 0
 
