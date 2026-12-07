@@ -221,8 +221,6 @@ def load_qualification_manifest(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Cannot read qualification manifest {manifest_path}: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise ValueError("Qualification manifest must contain a JSON object.")
 
     if manifest.get("schema_version") != QUALIFICATION_MANIFEST_SCHEMA:
         raise ValueError("Qualification manifest schema version is unsupported.")
@@ -235,16 +233,12 @@ def load_qualification_manifest(
         )
 
     acceptance = manifest.get("acceptance", {})
-    if not isinstance(acceptance, dict):
-        raise ValueError("Qualification manifest acceptance field must be an object.")
     expected_cases = {
         "ten_trial": 10,
         "six_seed_replay": 6,
     }
     for case_name, expected_count in expected_cases.items():
         case = acceptance.get(case_name, {})
-        if not isinstance(case, dict):
-            raise ValueError(f"Qualification manifest case {case_name} must be an object.")
         if (
             case.get("attempted_trials") != expected_count
             or case.get("completed_trials") != expected_count

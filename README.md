@@ -128,15 +128,15 @@ To reproduce the previous six fixed-seed regression cases:
 python run_kata_monte_carlo.py --seed 20261206 --trial-indices 12,15,31,37,38,40
 \`\`\`
 
-The runner records the checked-out source revision, Python/NumPy/SciPy/CVXPY/Matplotlib versions, CLARABEL backend, disturbance assumptions, initial-state distribution, terminal-attitude errors, solver iterations, detailed candidate-rejection reasons and fallback calls. Completed trial rows are flushed to CSV as the run proceeds. A checkpointed `--resume` mode will be used for the 500-trial batch and will reject a mismatched seed, source revision, settings or trial-index set.
+The runner records the checked-out source revision and repository fingerprint, Python/NumPy/SciPy/CVXPY/Matplotlib versions, CLARABEL backend, disturbance assumptions, initial-state distribution, terminal-attitude errors, solver iterations, detailed candidate-rejection reasons and fallback calls. Completed trial rows are flushed to CSV as the run proceeds. The 500-trial mode checks the GO manifest before starting, and `--resume` rejects a changed repository revision/fingerprint, seed, settings, output path or trial-index set.
 
 A 500-trial batch should only be started after:
 1. All unit and formulation tests pass.
 2. The 10-trial fixed-seed diagnostic has no software errors and meets the agreed landing criteria.
 3. The six historical failure seeds pass.
-4. Any backup-guidance use and failed attempts are understood and disclosed.
+4. The qualification batches require zero emergency-guidance fallback calls; all failures and exceptions in the eventual 500-trial experiment remain in the recorded dataset.
 
-Do not tune the controller during a Monte Carlo batch. Preserve all failures and report confidence intervals. Ten successful trials alone do not establish a high reliability probability.
+Do not tune the controller during a Monte Carlo batch. Preserve every failed landing and software exception in the CSV and report confidence intervals. Ten successful trials alone do not establish a high reliability probability.
 
 ## Model limitations
 

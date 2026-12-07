@@ -868,3 +868,11 @@ Resume mode verifies the checkpoint against the current configuration and checks
 The 500-trial command and matching resume command are documented in the README. They are intentionally marked as blocked until the latest source revision passes the full fixed-seed 10+6 landing gate. A resume is not a mechanism for joining different code revisions; any controller correction requires a new, separately identified experiment.
 
 Checkpoint tests cover matching resume, output-path and source-revision mismatches, wrong trial seeds, duplicate rows, missing checkpoint rows, and the crash window between a flushed CSV row and checkpoint update. Qualification-manifest tests check a valid GO document, mismatched repository fingerprints, and fallback rejection.
+
+## Appendix N. Machine-enforced 500-trial qualification
+
+A 500-or-more-trial invocation now requires a GO manifest at the configured path (default: `results/KATA_MPC_500_RUN_GO.json`). The CI workflow creates this file only after its 10-trial and six-seed replay validation step completes successfully. The manifest contains the 10/10 and 6/6 outcomes, simulation-error counts, emergency fallback counts, source revision, repository-content fingerprint, and GitHub Actions run link.
+
+The repository fingerprint is content-based so that a pull-request merge checkout and the corresponding feature-branch checkout can be compared even when their Git commit identifiers differ. It hashes tracked and untracked repository files while excluding generated files under `results/`. The runner verifies this fingerprint and the manifest's acceptance fields before a 500-trial run. A different source file, test, dependency or workflow invalidates the certificate. The manifest itself can be carried in the diagnostic artifact and placed in `results/` in the qualified Codespaces checkout; it does not need to be committed.
+
+The certificate is an execution gate, not a claim of flight readiness. It only authorises the specified numerical experiment under the qualified model, initial-condition distribution and disturbance assumptions. The active system remains NO-GO until the workflow generates a valid certificate for the exact current repository fingerprint.
