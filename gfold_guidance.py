@@ -62,6 +62,11 @@ class GfoldInspiredMPC:
         self.fallback_count = 0
         self.invalid_candidate_count = 0
         self.rejection_counts: dict[str, int] = {}
+        self.replan_requests = 0
+        self.usable_plan_count = 0
+        self.failed_replan_count = 0
+        self.strict_terminal_plan_count = 0
+        self.relaxed_terminal_plan_count = 0
 
         self.last_success = True
         self.last_terminal_feasible = False
@@ -509,6 +514,7 @@ class GfoldInspiredMPC:
         """Solve a fuel-optimal powered-descent plan and return its first input."""
         k = self.kata
         state = np.asarray(observed_state, dtype=float)
+        self.replan_requests += 1
         self.last_success = False
         self.last_terminal_feasible = False
 
@@ -631,6 +637,11 @@ class GfoldInspiredMPC:
         self.previous_elapsed = float(elapsed)
         self.previous_command = np.array([throttle, tilt], dtype=float)
         self.last_terminal_feasible = bool(selected["terminal_feasible"])
+        self.usable_plan_count += 1
+        if self.last_terminal_feasible:
+            self.strict_terminal_plan_count += 1
+        else:
+            self.relaxed_terminal_plan_count += 1
         self.last_success = True
         return throttle, tilt
 
@@ -638,6 +649,7 @@ class GfoldInspiredMPC:
         self, state: np.ndarray, wind_estimate: float
     ) -> tuple[float, float]:
         self.fallback_count += 1
+        self.failed_replan_count += 1
         self.last_success = False
         self.previous_command = np.asarray(
             self.kata.backup_guidance_controller(
