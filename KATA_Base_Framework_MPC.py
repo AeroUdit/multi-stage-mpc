@@ -560,7 +560,7 @@ def mpc_update_interval_for_altitude(altitude: float) -> float:
     if altitude > 5_000.0:
         return MPC_UPDATE_INTERVAL
     if altitude > 1_000.0:
-        return 1.5
+        return 1.6
     return 1.0
 
 
