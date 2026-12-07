@@ -56,6 +56,9 @@ class GfoldInspiredMPC:
         self.glideslope_half_angle = math.radians(10.0)
         self.terminal_position_tolerance = 0.5
         self.terminal_velocity_tolerance = 0.75
+        # A broad path-speed ceiling, deliberately above the 166 m/s nominal
+        # entry speed, prevents unconstrained intermediate velocity growth.
+        self.maximum_path_speed = 250.0
 
     def _time_candidates(self, state: np.ndarray, elapsed: float) -> list[float]:
         k = self.kata
@@ -293,6 +296,7 @@ class GfoldInspiredMPC:
                 == r[:, j] + dt * v[:, j]
                 + 0.5 * dt * dt * total_acceleration,
                 r[1, j + 1] >= 0.0,
+                cp.norm(v[:, j + 1], 2) <= self.maximum_path_speed,
                 cp.norm(thrust[:, j] - tbar, 2) <= 0.75 * k.F_MAX,
             ]
             # The approach corridor applies before touchdown. At the terminal
@@ -422,7 +426,8 @@ class GfoldInspiredMPC:
             and gamma_gap <= 100.0
             and slew_error <= math.radians(1.0)
             and np.all(rv[1, :] >= -1e-2)
-            and abs(terminal_x := float(rv[0, -1]))
+            and np.max(np.linalg.norm(vv, axis=0)) <= self.maximum_path_speed + 0.1
+            and abs(float(rv[0, -1]))
                 <= (
                     self.terminal_position_tolerance + 0.05
                     if not soft_terminal else 2_000.05
