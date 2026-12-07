@@ -8,7 +8,7 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: NO-GO for the 500-trial Monte Carlo batch using the previous guidance law.** The first 43 completed trials of the proposed 500-run batch produced 6 touchdown-speed failures (37/43 mission successes). The earlier 10-trial diagnostic and its GO decision did not expose this failure mode. Appendix D records the partial baseline and the candidate guidance correction; Appendix E will record its controlled validation result. The previous GO decision is superseded.
+**Current readiness decision: NO-GO for the 500-trial Monte Carlo batch using the previous guidance law.** The first 43 completed trials of the proposed 500-run batch produced 6 touchdown-speed failures (37/43 mission successes). The earlier 10-trial diagnostic and its GO decision did not expose this failure mode. Appendix D records the partial baseline. Appendix E records the first corrective guidance revision and its limitations; subsequent appendices will supersede it as further validation is completed. The previous GO decision is superseded.
 
 The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
 
@@ -424,5 +424,68 @@ These changes are an engineering hypothesis and a new controller revision, not a
 **NO-GO for the previous controller revision.** Preserve the interrupted 43-trial CSV as baseline evidence. Do not append results from the revised controller to that file or combine the two controller revisions into one success-rate estimate. A new run must use separate filenames and identify the new source commit, guidance configuration, seed, and trial count.
 
 The 43-trial sample is preliminary and must not be represented as the result of a completed 500-trial study. The 37/43 outcome is a valid interim result for the previous controller under the tested narrow distribution; it is not flight validation.
+
+
+## Appendix E. First guidance-revision validation and remaining lateral error
+
+**Controller revision:** first thrust-aware braking-envelope update  
+**Validation workflow:** [GitHub Actions run 47800815336](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47800815336)  
+**Run configuration:** base seed 20261206; ten consecutive trial indices plus a separate replay of indices 12, 15, 31, 37, 38, and 40
+
+### E.1 Ten-trial diagnostic
+
+The revised vertical braking reference markedly reduced propellant use and vertical touchdown speed, but one trial still failed the horizontal offset criterion.
+
+| Metric | Result |
+|---|---:|
+| Completed trials | 10 |
+| Successful landings | 9 / 10 |
+| Mean absolute landing offset | 1.140 m |
+| Maximum absolute landing offset | 2.761 m |
+| Mean absolute touchdown horizontal speed | 0.268 m/s |
+| Mean absolute touchdown vertical speed | 1.790 m/s |
+| Maximum absolute touchdown vertical speed | 1.834 m/s |
+| Mean propellant consumed | 15,086.45 kg |
+| Mean propellant remaining | 8,913.55 kg |
+| Mean flight duration | 122.67 s |
+| Solver success rate | 95.64% |
+| Invalid candidate / fallback calls | 0 / 0 |
+
+The single failure was trial 3, which landed 2.761 m from the pad while meeting both touchdown velocity limits. Thus the vertical braking and fuel-use improvements were not yet sufficient to meet the complete landing criteria in every trial.
+
+### E.2 Replay of the six previous vertical-speed failures
+
+The exact six derived seeds from Appendix D were replayed. Four of the six now met all acceptance criteria. The two remaining failures were horizontal-offset violations:
+
+| Trial index | Revised absolute landing offset | Absolute touchdown vertical speed | Propellant remaining | Outcome |
+|---:|---:|---:|---:|---|
+| 12 | 0.358 m | 1.771 m/s | 8,700.07 kg | Pass |
+| 15 | 2.455 m | 1.817 m/s | 8,112.03 kg | Horizontal miss |
+| 31 | 0.156 m | 1.846 m/s | 8,687.28 kg | Pass |
+| 37 | 0.267 m | 1.843 m/s | 8,035.98 kg | Pass |
+| 38 | 0.478 m | 1.767 m/s | 8,625.08 kg | Pass |
+| 40 | 3.051 m | 1.794 m/s | 8,436.29 kg | Horizontal miss |
+
+The mean remaining propellant in this replay was 8,432.79 kg, compared with less than 1 kg among the six corresponding failed trials under the previous controller. The original vertical-speed problem was corrected for these replayed seeds, but lateral-position accuracy remained insufficient in trials 15 and 40.
+
+The saved per-trial NPZ trajectories show that the two lateral misses developed during the final descent after horizontal position errors had become small near the 150 m handover. This motivates earlier terminal feedback and explicit aerodynamic-force compensation during the final approach.
+
+### E.3 Interpretation and reproducibility note
+
+The controller revision is an improvement in vertical braking and propellant use, but it is not an accepted final controller because the horizontal landing constraint is still violated in the regression replay. Solver success is also not the same as mission success: all candidate vectors were finite and no fallback commands were used, yet some simulated landings still failed.
+
+Two separate executions of the same ten-trial seed set under this first revision produced 8/10 and 9/10 mission successes. The controller and runner source files and the installed NumPy, SciPy, and Matplotlib versions were checked and matched. The outcome difference indicates that bitwise or outcome-level repeatability has not yet been demonstrated across those workflow executions. Numerical path sensitivity and execution-environment details remain under investigation. Subsequent results now record the exact runtime versions and checked-out source revision; package versions have also been pinned to the versions observed in the successful GitHub Actions environment.
+
+### E.4 Second terminal-guidance refinement
+
+A second revision has been committed for testing:
+- terminal feedback handover increased from 150 m to 250 m;
+- lateral proportional gain increased from 0.20 to 0.55;
+- lateral velocity damping increased from 0.85 to 1.00;
+- aerodynamic force from the current simulated wind estimate is subtracted from the requested inertial acceleration before computing thrust direction and throttle.
+
+The objective is to correct late lateral drift while retaining the improved vertical braking envelope and propellant savings. This second revision is not yet validated by the results in this appendix.
+
+**Readiness decision remains NO-GO for a new 500-trial RSI dataset until the second revision passes both the fixed six-seed regression replay and the same-seed 10-trial diagnostic.** Do not combine any of these candidate-controller results with the 43-trial previous-controller baseline.
 
 
