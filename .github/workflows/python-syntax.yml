@@ -49,6 +49,37 @@ jobs:
           print("terminal errors:", solution.terminal_position_error_m,
                 solution.terminal_velocity_error_m_s)
           PY
+      - name: Test rate-limited terminal allocation and backup guidance
+        run: |
+          python - <<'PY'
+          import math
+          import numpy as np
+          import KATA_Base_Framework_MPC as kata
+
+          mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
+          state = np.array([10.0, 0.1, 0.0, -20.0, mass, math.pi / 2.0])
+          throttle, tilt = kata.allocate_rate_limited_thrust(
+              state, np.array([100.0, 100.0]), wind_estimate=0.0
+          )
+          assert 0.0 <= throttle <= 1.0
+          assert abs(tilt) <= kata.MAX_TILT
+          max_step = kata.MAX_GIMBAL_RATE * kata.SIMULATION_DT
+          target_theta = math.pi / 2.0 - tilt
+          theta_delta = np.clip(
+              target_theta - state[kata.STATE_THETA], -max_step, max_step
+          )
+          theta_mid = state[kata.STATE_THETA] + 0.5 * theta_delta
+          achieved_axis = np.array([math.cos(theta_mid), math.sin(theta_mid)])
+          assert float(np.dot(achieved_axis, np.array([100.0, 100.0]))) > 0.0
+
+          backup_throttle, backup_tilt = kata.backup_landing_controller(
+              state, wind_estimate=0.0
+          )
+          assert backup_throttle > 0.0
+          assert backup_throttle <= 1.0
+          assert abs(backup_tilt) <= kata.MAX_TILT
+          print("Rate-limited allocator and vertical-priority backup tests passed.")
+          PY
       - name: Smoke-test MPC termination diagnostics
         run: |
           python - <<'PY'
