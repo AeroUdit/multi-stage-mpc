@@ -744,8 +744,12 @@ def run_single_simulation(
                 throttle_command, tilt_command = backup_guidance_controller(
                     observed, wind_estimate, SIMULATION_DT
                 )
-                controller.fallback_count += 1
+                controller.solve_count += 1
+                controller.status_counts["controller_exception"] = (
+                    controller.status_counts.get("controller_exception", 0) + 1
+                )
                 controller.invalid_candidate_count += 1
+                controller.fallback_count += 1
                 controller.last_success = False
             fallback_active = not controller.last_success
             if fallback_active:
