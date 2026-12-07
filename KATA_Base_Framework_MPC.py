@@ -544,7 +544,12 @@ def ignition_threshold(state: np.ndarray) -> float:
     available_thrust = max_available_thrust(mass, SIMULATION_DT)
     thrust_accel = available_thrust / mass
     available_vertical_accel = thrust_accel * math.cos(MAX_TILT)
-    net_deceleration = max(0.5, available_vertical_accel - G)
+    net_deceleration = available_vertical_accel - G
+    if net_deceleration <= 0.0:
+        # The available thrust cannot produce positive vertical braking
+        # acceleration. Trigger immediately and allow the guidance/failure
+        # diagnostics to expose that the current state may be unrecoverable.
+        return math.inf
     downward_speed = max(0.0, -float(state[STATE_VY]))
     stopping_distance = downward_speed**2 / (2.0 * net_deceleration)
     return 1.30 * stopping_distance + 75.0
