@@ -4,7 +4,7 @@ This revision replaces the former heuristic-only powered-descent command law wit
 
 ## Run it
 
-Install Python 3.10 or newer, then run:
+Use Python 3.12, then install the pinned dependencies and run:
 
 ```bash
 python -m pip install -r requirements.txt
@@ -27,7 +27,7 @@ python KATA_Base_Framework_MPC.py --runs 10 --seed 20261206
 
 1. **Pre-burn aerodynamic guidance:** when the predicted horizontal miss is within the configured aerodynamic-correction threshold, the vehicle can coast with a body-angle correction.
 2. **Predictive powered guidance:** the nonlinear model is rolled forward over a 6-second horizon. The optimiser selects three future throttle/tilt control blocks, minimising predicted horizontal impact error, horizontal velocity error, violation of a vertical braking-speed envelope, propellant use and control movement. Only the first control block is applied; the horizon is shifted and solved again from the next navigation estimate.
-3. **Terminal descent:** below 60 m, a feedback controller takes over to avoid asking a short-horizon optimiser to resolve the final ground-contact event.
+3. **Terminal descent:** below 1,000 m, a feedback controller takes over. It tracks the thrust-aware descent-speed envelope, damps lateral position/velocity, and compensates the simulated aerodynamic force using the current wind estimate.
 
 The prediction model includes variable mass, altitude-dependent specific impulse and density, aerodynamic lift/drag, a stochastic horizontal wind model, sensor noise, thrust limits, a 4.5 g thrust-acceleration cap and gimbal-angle/rate limits.
 
@@ -37,7 +37,8 @@ The prediction model includes variable mass, altitude-dependent specific impulse
 - The vehicle attitude and thrust axis are represented by one angle; there is no full rigid-body rotational dynamics, engine cluster, flexible-body, slosh or structural model.
 - Wind is represented as a horizontal stochastic velocity disturbance. The MPC assumes the current wind estimate is constant over each prediction horizon.
 - The predicted horizontal impact point uses a ballistic extrapolation after the prediction horizon; the vertical braking envelope is an approximation.
-- The final 60 m use a terminal feedback controller, not the MPC optimiser.
+- The final approach below 1,000 m uses a terminal feedback controller, not the MPC optimiser. The terminal law receives the simulator's current wind disturbance estimate; this is an idealized sensing assumption that should be listed as a model limitation.
+- The nominal 2,000 kg propellant reserve is a soft MPC planning penalty, not a hard engine cutoff. The simulation allows consumption down to dry mass.
 - The optimiser convergence warnings are counted in the run summary. They must be investigated before treating a large Monte Carlo success rate as validated.
 - Results are simulation results only and must not be used to control a real rocket.
 
@@ -73,7 +74,7 @@ The runner creates:
 - `results/kata_mpc_monte_carlo_summary.json` — experiment settings, mission-success estimate, 95% Wilson confidence interval, performance statistics, and optimiser diagnostics.
 - `results/kata_mpc_monte_carlo.png` — histograms when `--plot` is supplied.
 
-Each trial receives a deterministic independent seed derived from the base seed. Re-running with the same base seed reproduces the trial sequence. The runner records the current initial-condition ranges and disturbance parameters in the JSON summary. Those entry-state variations are narrow and should not be described as covering the full rocket entry envelope.
+Each trial receives a deterministic independent seed derived from the base seed. Re-running with the same base seed reproduces the trial sequence. The runner records the current initial-condition ranges, disturbance parameters, source Git revision, runtime library versions, guidance configuration, and optimiser configuration in the JSON summary. Use --save-trajectories to export every trial's full state history as a compressed NPZ file; use --trial-indices to replay selected original trial seeds. Those entry-state variations are narrow and should not be described as covering the full rocket entry envelope.
 
 The runner flushes the CSV after each trial, so completed rows remain available if a later run is interrupted. Software exceptions are recorded separately from simulated landing failures. Mission-success probability is calculated over completed simulations and is reported with a Wilson confidence interval; optimiser non-convergence flags must be analysed separately.
 
@@ -133,8 +134,30 @@ python run_kata_monte_carlo.py --runs 10 --seed 20261206
 
 The summary records the exact optimiser configuration, termination-message counts, solver success rate, finite-candidate count, fallback count, and fallback rate. A dedicated GitHub Actions workflow also runs this 10-trial diagnostic after controller/runner changes and stores the CSV, JSON summary, and average-trajectory plot as a workflow artifact.
 
-Do not proceed to 500 trials merely because the code compiles. Review the updated 10-trial diagnostic first: check for zero simulation errors, all requested trials completed, the new termination-message distribution, valid candidate/fallback accounting, and acceptable landing, fuel, and runtime metrics. The trial results remain limited to the narrow configured initial-condition distribution and do not constitute flight validation.
+The current candidate passed the same-seed 10-trial diagnostic and replayed all six previous failure seeds. See Appendix H of the issue report for the metrics, confidence interval, exact source revision, runtime, and fixed-seed results. This is sufficient to start a new 500-trial data-collection run, but not to claim a 100% underlying success probability or flight readiness. Keep the old 43-trial dataset separate. The trial results remain limited to the narrow configured initial-condition distribution and do not constitute flight validation.
 
+
+## Latest guidance candidate validated for the replacement 500-trial run
+
+The latest candidate is source revision b77d85c6fd08eb27cc874f812f1cb3f0d4bf73dc. In GitHub Actions it achieved 10/10 mission successes in the same-seed diagnostic and 6/6 on the six regression seeds from the interrupted 43-trial batch. The fixed regression cases are not independent random trials and are not pooled into the 10-trial confidence interval.
+
+Key metrics from the 10-trial diagnostic:
+- Mean absolute landing offset 0.190 m; maximum 0.425 m.
+- Mean absolute touchdown horizontal speed 0.038 m/s; maximum 0.080 m/s.
+- Mean absolute touchdown vertical speed 1.803 m/s; maximum 1.854 m/s.
+- Mean propellant remaining 7,017 kg; minimum 5,901 kg.
+- Solver success rate 99.18%; zero invalid candidates and zero fallback commands.
+- Mean wall time 5.52 s per trial.
+
+The six-seed replay also passed all cases and retained at least 6,316 kg propellant. Details, exact metrics, limits, and the separate 95% Wilson intervals are in the [issue register, Appendix H](docs/KATA_MPC_Issues_and_500_Trial_Readiness.md).
+
+The revised 500-trial run must use new output filenames so its results are not mixed with the old-controller 43-trial baseline. The command below also stores every trajectory:
+
+```bash
+git pull origin main
+python -m pip install -r requirements.txt
+python run_kata_monte_carlo.py --runs 500 --seed 20261206 --csv results/kata_mpc_monte_carlo_500_revised.csv --summary results/kata_mpc_monte_carlo_500_revised_summary.json --average-figure results/kata_mpc_average_trajectory_500_revised.png --plot --figure results/kata_mpc_monte_carlo_500_revised.png --save-trajectories --trajectory-dir results/kata_mpc_trajectories_500_revised
+```
 
 ## Issue register and 500-trial readiness
 
@@ -159,7 +182,9 @@ This supports proceeding to a 500-trial simulation under the same narrow entry-s
 Run the 500-trial batch in Codespaces using separate output paths so the 10-trial baseline is not overwritten:
 
 ```bash
-python run_kata_monte_carlo.py --runs 500 --seed 20261206 --csv results/kata_mpc_monte_carlo_500.csv --summary results/kata_mpc_monte_carlo_500_summary.json --average-figure results/kata_mpc_average_trajectory_500.png --plot --figure results/kata_mpc_monte_carlo_500.png
+git pull origin main
+python -m pip install -r requirements.txt
+python run_kata_monte_carlo.py --runs 500 --seed 20261206 --csv results/kata_mpc_monte_carlo_500_revised.csv --summary results/kata_mpc_monte_carlo_500_revised_summary.json --average-figure results/kata_mpc_average_trajectory_500_revised.png --plot --figure results/kata_mpc_monte_carlo_500_revised.png --save-trajectories --trajectory-dir results/kata_mpc_trajectories_500_revised
 ```
 
-At the diagnostic's measured 27.72 seconds per trial, 500 sequential trials are estimated to take about 3 hours 51 minutes in a similar compute environment. Actual runtime depends on the Codespaces machine and optimisation workload.
+The latest controller validation averaged 5.52 seconds per trial in GitHub Actions. At that measured rate, 500 trials would take about 46 minutes on a similar runner; Codespaces hardware and the realised optimisation workload will change the actual runtime. Trajectory logging adds disk usage.
