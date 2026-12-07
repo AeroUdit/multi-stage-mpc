@@ -39,6 +39,7 @@ class GfoldInspiredMPC:
         self.finite_candidate_count = 0
         self.fallback_count = 0
         self.invalid_candidate_count = 0
+        self.rejection_counts: dict[str, int] = {}
 
         self.last_success = True
         self.last_terminal_feasible = False
@@ -414,31 +415,35 @@ class GfoldInspiredMPC:
             0.0, np.abs(np.diff(np.concatenate(([phi0], phi))))
             - k.MAX_GIMBAL_RATE * dt
         )))
-        physical_ok = (
-            mass_min >= k.DRY_MASS - 1e-2
-            and np.all(mv <= float(state[k.STATE_M]) + 1e-2)
-            and np.all(np.diff(mv) <= 1e-2)
-            and np.max(thrust_norm) <= self.thrust_margin * k.F_MAX + 10.0
-            and np.max(gv) <= self.thrust_margin * k.F_MAX + 10.0
-            and np.all(gv <= k.TARGET_MAX_G * k.G * mv + 10.0)
-            and np.max(cone_error) <= 10.0
-            and np.all(gv >= -1e-5)
-            and gamma_gap <= 100.0
-            and slew_error <= math.radians(1.0)
-            and np.all(rv[1, :] >= -1e-2)
-            and np.max(np.linalg.norm(vv, axis=0)) <= self.maximum_path_speed + 0.1
-            and abs(float(rv[0, -1]))
-                <= (
-                    self.terminal_position_tolerance + 0.05
-                    if not soft_terminal else 2_000.05
-                )
-            and abs(float(vv[0, -1]))
-                <= (self.terminal_velocity_tolerance + 0.05 if not soft_terminal else 200.05)
-            and abs(float(vv[1, -1] + k.TARGET_TOUCHDOWN_SPEED))
-                <= (self.terminal_velocity_tolerance + 0.05 if not soft_terminal else 200.05)
-        )
-        if not physical_ok:
+        checks = {
+            "dry_mass_floor": mass_min >= k.DRY_MASS - 1e-2,
+            "mass_upper_bound": bool(np.all(mv <= float(state[k.STATE_M]) + 1e-2)),
+            "mass_monotonicity": bool(np.all(np.diff(mv) <= 1e-2)),
+            "thrust_magnitude": bool(np.max(thrust_norm) <= self.thrust_margin * k.F_MAX + 10.0),
+            "gamma_magnitude": bool(np.max(gv) <= self.thrust_margin * k.F_MAX + 10.0),
+            "acceleration_limit": bool(np.all(gv <= k.TARGET_MAX_G * k.G * mv + 10.0)),
+            "pointing_cone": bool(np.max(cone_error) <= 10.0),
+            "gamma_nonnegative": bool(np.all(gv >= -1e-5)),
+            "thrust_epigraph": gamma_gap <= 100.0,
+            "gimbal_slew": slew_error <= math.radians(1.0),
+            "nonnegative_altitude": bool(np.all(rv[1, :] >= -1e-2)),
+            "path_speed": bool(np.max(np.linalg.norm(vv, axis=0)) <= self.maximum_path_speed + 0.1),
+            "terminal_position": abs(float(rv[0, -1])) <= (
+                self.terminal_position_tolerance + 0.05
+                if not soft_terminal else 2_000.05
+            ),
+            "terminal_horizontal_velocity": abs(float(vv[0, -1])) <= (
+                self.terminal_velocity_tolerance + 0.05 if not soft_terminal else 200.05
+            ),
+            "terminal_vertical_velocity": abs(float(vv[1, -1] + k.TARGET_TOUCHDOWN_SPEED)) <= (
+                self.terminal_velocity_tolerance + 0.05 if not soft_terminal else 200.05
+            ),
+        }
+        failed_checks = [name for name, passed in checks.items() if not passed]
+        if failed_checks:
             self.invalid_candidate_count += 1
+            for name in failed_checks:
+                self.rejection_counts[name] = self.rejection_counts.get(name, 0) + 1
             return None
 
         terminal = {
