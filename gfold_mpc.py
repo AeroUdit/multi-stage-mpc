@@ -223,11 +223,13 @@ class GfoldPoweredDescentMPC:
         average_negative_limit = negative_target_span * (
             1.0 - negative_target_span / (2.0 * rate_span)
         )
-        first_to_second_slew = kata.MAX_GIMBAL_RATE * max(
-            0.1, dt - 0.5 * hold_time
-        )
+        # The mean direction of adjacent equal-duration sample-and-hold
+        # intervals can differ by at most rate * interval duration.
+        first_to_second_slew = kata.MAX_GIMBAL_RATE * dt
 
-        if np.max(np.linalg.norm(u_reference, axis=0)) < 1e-3:
+        if previous_solution is None:
+            u_reference[1, :] = max(1.0, min(0.65 * max_accel, max_accel))
+        elif np.max(np.linalg.norm(u_reference, axis=0)) < 1e-3:
             u_reference[1, :] = max(1.0, min(0.65 * max_accel, max_accel))
         previous_objective = math.inf
         total_iterations = 0
