@@ -603,8 +603,8 @@ class GfoldInspiredMPC:
                     )
                 except ValueError:
                     key = "candidate-reject:first-stage-direction-unreachable"
-                self.status_counts[key] = self.status_counts.get(key, 0) + 1
-                return None
+                    self.status_counts[key] = self.status_counts.get(key, 0) + 1
+                    return None
             actuator_gain_residual = abs(updated_gain - first_stage_gain)
 
             last_solution = {
