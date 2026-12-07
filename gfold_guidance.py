@@ -248,7 +248,6 @@ class GfoldInspiredMPC:
                 float(k.DRY_MASS + 1.0),
             )
             tbar = np.asarray(reference["thrust"][:, j], dtype=float)
-            tbar_norm = max(float(np.linalg.norm(tbar)), 0.05 * k.F_MAX)
             if float(np.linalg.norm(tbar)) < 1e-6:
                 tbar = np.array([0.0, 0.05 * k.F_MAX], dtype=float)
 
@@ -294,10 +293,16 @@ class GfoldInspiredMPC:
                 == r[:, j] + dt * v[:, j]
                 + 0.5 * dt * dt * total_acceleration,
                 r[1, j + 1] >= 0.0,
-                cp.abs(r[0, j + 1])
-                <= tan_glide * r[1, j + 1],
                 cp.norm(thrust[:, j] - tbar, 2) <= 0.75 * k.F_MAX,
             ]
+            # The approach corridor applies before touchdown. At the terminal
+            # node use the explicit landing-error constraints below; keeping
+            # the cone apex exactly at the target would silently force x_f=0
+            # even in the minimum-landing-error relaxation.
+            if j < n - 1:
+                constraints.append(
+                    cp.abs(r[0, j + 1]) <= tan_glide * r[1, j + 1]
+                )
 
             # Sequential linearization of the thrust-vector angle. This adds
             # an explicit slew-rate constraint around the previous trajectory.
@@ -401,7 +406,6 @@ class GfoldInspiredMPC:
         )
         gamma_gap = float(np.max(np.maximum(0.0, gv - thrust_norm)))
         phi = np.arctan2(tv[0], np.maximum(tv[1], 1e-6))
-        phi_prev = np.concatenate(([phi0], phi[:-1]))
         slew_error = float(np.max(np.maximum(
             0.0, np.abs(np.diff(np.concatenate(([phi0], phi))))
             - k.MAX_GIMBAL_RATE * dt
@@ -409,12 +413,24 @@ class GfoldInspiredMPC:
         physical_ok = (
             mass_min >= k.DRY_MASS - 1e-2
             and np.all(mv <= float(state[k.STATE_M]) + 1e-2)
+            and np.all(np.diff(mv) <= 1e-2)
             and np.max(thrust_norm) <= self.thrust_margin * k.F_MAX + 10.0
+            and np.max(gv) <= self.thrust_margin * k.F_MAX + 10.0
+            and np.all(gv <= k.TARGET_MAX_G * k.G * mv + 10.0)
             and np.max(cone_error) <= 10.0
             and np.all(gv >= -1e-5)
             and gamma_gap <= 100.0
             and slew_error <= math.radians(1.0)
             and np.all(rv[1, :] >= -1e-2)
+            and abs(terminal_x := float(rv[0, -1]))
+                <= (
+                    self.terminal_position_tolerance + 0.05
+                    if not soft_terminal else 2_000.05
+                )
+            and abs(float(vv[0, -1]))
+                <= (self.terminal_velocity_tolerance + 0.05 if not soft_terminal else 200.05)
+            and abs(float(vv[1, -1] + k.TARGET_TOUCHDOWN_SPEED))
+                <= (self.terminal_velocity_tolerance + 0.05 if not soft_terminal else 200.05)
         )
         if not physical_ok:
             self.invalid_candidate_count += 1
