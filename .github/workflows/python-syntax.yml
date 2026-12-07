@@ -30,6 +30,22 @@ jobs:
           from gfold_mpc import GfoldPoweredDescentMPC
 
           assert cp.CLARABEL in cp.installed_solvers()
+          current_tilt = math.radians(5.0)
+          desired_average_tilt = math.radians(25.0)
+          actuator_command, mean_axis_magnitude = (
+              GfoldPoweredDescentMPC._command_for_average_tilt(
+                  current_tilt, desired_average_tilt, hold_time_s=3.0
+              )
+          )
+          mean_axis, achieved_average_tilt = (
+              GfoldPoweredDescentMPC._average_actuator_axis(
+                  current_tilt, actuator_command, hold_time_s=3.0
+              )
+          )
+          assert abs(achieved_average_tilt - desired_average_tilt) < 1e-8
+          assert 0.0 < mean_axis_magnitude <= 1.0
+          assert abs(np.linalg.norm(mean_axis) - mean_axis_magnitude) < 1e-10
+          assert abs(actuator_command - current_tilt) <= kata.MAX_GIMBAL_RATE * 3.0
           mass = kata.DRY_MASS + kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
           state = np.array([10.0, 500.0, -2.0, -5.0, mass, math.pi / 2.0])
           controller = GfoldPoweredDescentMPC()
