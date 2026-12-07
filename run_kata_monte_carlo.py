@@ -202,7 +202,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "control_blocks": kata.MPC_CONTROL_COUNT,
         },
         "guidance_configuration": {
-            "terminal_control_altitude_m": kata.TERMINAL_CONTROL_ALTITUDE,
+            "terminal_control_handover": "none; SOCP planner remains active to ground contact",
             "target_touchdown_speed_m_s": kata.TARGET_TOUCHDOWN_SPEED,
             "maximum_reference_descent_speed_m_s": kata.MAX_REFERENCE_DESCENT_SPEED,
             "braking_safety_fraction": kata.BRAKING_SAFETY_FRACTION,
@@ -226,7 +226,7 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
             "initial_time_of_flight_search_multipliers": [1.35, 1.65, 1.95],
             "thrust_margin_fraction": 0.98,
             "glideslope_half_angle_deg": 10.0,
-            "terminal_guidance": "actuator-aware feedback with thrust-cone and slew-rate allocation",
+            "terminal_guidance": "SOCP planner through touchdown; actuator-aware state-feedback only on solver fallback",
             "wind_estimation": "noisy sensor measurement, first-order filtered; true plant wind is not passed to guidance",
             "mass_model": "variable mass with local affine T/m linearization and altitude-frozen Isp per interval",
             "aerodynamic_model": "drag/lift frozen on sequential-convexification reference trajectory",
