@@ -489,3 +489,33 @@ The objective is to correct late lateral drift while retaining the improved vert
 **Readiness decision remains NO-GO for a new 500-trial RSI dataset until the second revision passes both the fixed six-seed regression replay and the same-seed 10-trial diagnostic.** Do not combine any of these candidate-controller results with the 43-trial previous-controller baseline.
 
 
+## Appendix F. Rejection of the aggressive time-to-go lateral controller
+
+**Controller revision:** time-to-go terminal lateral feedback  
+**Validation workflow:** [GitHub Actions run 47802457517](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47802457517)  
+**Base seed:** 20261206  
+**Test cases:** ten consecutive trials and the six fixed baseline-failure replays
+
+### F.1 Observed outcomes
+
+The time-to-go lateral controller produced **0/10 mission successes** in the primary diagnostic and **0/6 successes** in the fixed-seed replay. There were no software exceptions, and the solver reported a 97.54% success rate in the primary diagnostic.
+
+The failure metrics show severe degradation:
+- Primary ten-trial sample: touchdown vertical speeds ranged from 10.38 m/s to 110.74 m/s; horizontal offsets ranged from 0.084 m to 134.38 m.
+- Fixed-seed replay: touchdown vertical speeds ranged from 17.51 m/s to 74.23 m/s; horizontal offsets ranged from 0.020 m to 127.28 m.
+- The trial outcomes were not optimizer-output fallback events; the controller produced finite candidates. The mission failures occurred in the closed-loop vehicle response.
+
+### F.2 Engineering interpretation
+
+The proposed finite-time horizontal acceleration command,
+`a_x=-6x/t_{go}^2-4v_x/t_{go}`,
+could demand large lateral thrust as the estimated remaining time became small. The terminal controller combines horizontal and vertical acceleration requests into a single thrust magnitude and direction. When the lateral request becomes excessive, the available thrust vector is tilted away from vertical, reducing vertical braking authority. This is consistent with the observed large vertical touchdown speeds and is the reason this law is rejected.
+
+This result demonstrates that high numerical solver convergence (97.54%) does not imply mission success. The optimizer solves the objective it is given; the guidance objective and actuator allocation still need to preserve adequate vertical braking authority.
+
+### F.3 Superseding controller decision
+
+The aggressive time-to-go terminal law has been removed. The current candidate restores proportional/velocity-damping lateral feedback, retains the thrust-aware vertical braking envelope and aerodynamic-force compensation, and keeps the 250 m terminal-control handover for an isolated test of the lateral gain change.
+
+The time-to-go revision is a rejected experiment and must not be used to generate the RSI Monte Carlo dataset. The readiness decision remains **NO-GO** until the current proportional/derivative candidate passes the ten-trial diagnostic and the fixed six-seed regression replay without unexplained failures.
+
