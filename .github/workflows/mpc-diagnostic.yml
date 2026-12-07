@@ -3,9 +3,18 @@ name: KATA-MPC 10-trial solver diagnostic
 on:
   workflow_dispatch:
   push:
+    branches: [main, gfold-inspired-guidance-rework]
+    paths:
+      - "KATA_Base_Framework_MPC.py"
+      - "gfold_mpc.py"
+      - "run_kata_monte_carlo.py"
+      - "requirements.txt"
+      - ".github/workflows/mpc-diagnostic.yml"
+  pull_request:
     branches: [main]
     paths:
       - "KATA_Base_Framework_MPC.py"
+      - "gfold_mpc.py"
       - "run_kata_monte_carlo.py"
       - "requirements.txt"
       - ".github/workflows/mpc-diagnostic.yml"
