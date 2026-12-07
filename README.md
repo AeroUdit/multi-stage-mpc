@@ -69,6 +69,9 @@ The plant limits thrust-axis slew to 20 degrees per second and tilt to 35 degree
 | Maximum thrust-axis rate | 20 degrees/s |
 | Simulation integration step | 0.2 s |
 | Terminal feedback handover | 1,000 m |
+| Touchdown thrust-axis attitude error | ≤ 10 degrees from vertical (provisional 2-D criterion) |
+
+The Monte Carlo success test requires absolute touchdown offset below 2 m, absolute horizontal speed below 3 m/s, absolute vertical speed below 5 m/s, and touchdown thrust-axis error no greater than 10 degrees. The attitude limit is a study assumption, not a vehicle certification limit.
 
 The nominal 2,000 kg propellant reserve remains a soft planning target in the existing model. It is not a hard reserve constraint and may be consumed down to dry mass.
 
