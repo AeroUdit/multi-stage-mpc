@@ -244,7 +244,20 @@ class ConvexGuidanceTests(unittest.TestCase):
         self.assertEqual(controller.recovery_plan_calls, 1)
         self.assertEqual(controller.recovery_finite_candidates, 1)
         self.assertTrue(controller.recovery_command_valid)
+        self.assertTrue(controller.recovery_mode_active)
         self.assertEqual(controller.track_command(state, 0.0), (throttle, tilt))
+
+        # A later guidance update stays in the recovery-MPC mode rather than
+        # retrying the known-infeasible SOCP at every control cycle.
+        throttle_next, tilt_next = controller.solve(
+            state, wind_estimate=0.0, current_time_s=3.0, control_period_s=3.0
+        )
+        self.assertAlmostEqual(throttle_next, 0.35)
+        self.assertAlmostEqual(tilt_next, math.radians(4.0))
+        self.assertEqual(controller.recovery_plan_calls, 2)
+        self.assertEqual(controller.recovery_finite_candidates, 2)
+        self.assertEqual(controller.fallback_count, 2)
+        self.assertEqual(controller.solve_count, 2)
 
     def test_initial_scvx_reference_is_a_slew_feasible_coast_to_brake_path(self) -> None:
         controller = GfoldInspiredMPC()
