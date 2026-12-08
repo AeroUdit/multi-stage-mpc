@@ -218,9 +218,16 @@ The next technical priorities suggested by these results are:
 
 The workflow completed 50 of 50 trials in 735.24 seconds of measured wall-clock time (about 14.70 seconds per completed trial in that GitHub Actions environment). Runtime is environment-dependent and is not a controller performance guarantee.
 
+### Archived repository data
+
+The following compact records are committed with this report so that the headline metrics and per-trial outcomes remain available beyond the GitHub Actions artifact-retention window:
+
+- [Per-trial metrics CSV](../results/kata_mpc_50_trial_metrics.csv): all 50 trial seeds, landing success flags, touchdown offsets/speeds/tilt, fuel consumed/remaining, flight time, SOCP accepted-plan count, and recovery-MPC candidate counts.
+- [Aggregate metrics JSON](../results/kata_mpc_50_trial_metrics_summary.json): the complete aggregate configuration, success criteria, confidence interval, summary performance statistics, controller diagnostics, and interpretation limits.
+
 ### GitHub Actions output
 
-The original workflow run uploaded a complete artifact containing the per-trial CSV, machine-readable summary JSON, average trajectory plot, checkpoint file, and 50 individual NPZ trajectory files:
+The original workflow run uploaded a fuller artifact containing the complete per-trial CSV telemetry, machine-readable run summary, average trajectory plot, checkpoint file, and 50 individual NPZ trajectory files:
 
 [Download the complete 50-trial GitHub Actions artifact](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/48042437991)
 
