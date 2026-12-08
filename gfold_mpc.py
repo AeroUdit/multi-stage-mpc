@@ -66,6 +66,7 @@ class GfoldInspiredMPC:
         self.recovery_mpc = kata.PoweredDescentMPC()
         self.recovery_command = np.array([0.0, 0.0], dtype=float)
         self.recovery_command_valid = False
+        self.recovery_mode_active = False
         self.recovery_plan_calls = 0
         self.recovery_finite_candidates = 0
         self.recovery_invalid_candidates = 0
@@ -706,6 +707,55 @@ class GfoldInspiredMPC:
         ))
         return throttle, tilt_command, requested_acceleration, actuator_gain
 
+    def _run_recovery_mpc(
+        self,
+        state: np.ndarray,
+        wind_estimate: float,
+        control_period_s: float,
+    ) -> tuple[float, float]:
+        """Replan with nonlinear MPC after the SOCP has been rejected."""
+        self.recovery_plan_calls += 1
+        candidate_count_before = self.recovery_mpc.finite_candidate_count
+        try:
+            throttle, tilt = self.recovery_mpc.solve(
+                state, float(wind_estimate)
+            )
+            generated_candidate = (
+                self.recovery_mpc.finite_candidate_count > candidate_count_before
+            )
+            command = np.array([throttle, tilt], dtype=float)
+            command_is_bounded = (
+                command.shape == (2,)
+                and bool(np.all(np.isfinite(command)))
+                and 0.0 <= float(command[0]) <= 1.0
+                and abs(float(command[1])) <= kata.MAX_TILT + 1e-9
+            )
+            if generated_candidate and command_is_bounded:
+                self.recovery_command = command
+                self.recovery_command_valid = True
+                self.recovery_finite_candidates += 1
+                self.status_counts["recovery-mpc:finite-candidate"] = (
+                    self.status_counts.get("recovery-mpc:finite-candidate", 0) + 1
+                )
+                self.last_success = False
+                return float(command[0]), float(command[1])
+            self.recovery_invalid_candidates += 1
+            self.status_counts["recovery-mpc:invalid-candidate"] = (
+                self.status_counts.get("recovery-mpc:invalid-candidate", 0) + 1
+            )
+        except Exception as exc:
+            self.recovery_invalid_candidates += 1
+            message = (
+                f"recovery-mpc:{type(exc).__name__}: {str(exc)[:100]}"
+            )
+            self.status_counts[message] = self.status_counts.get(message, 0) + 1
+
+        self.recovery_command_valid = False
+        self.last_success = False
+        return kata.emergency_guidance_controller(
+            state, float(wind_estimate), float(control_period_s)
+        )
+
     def track_command(
         self,
         observed_state: np.ndarray,
@@ -755,6 +805,19 @@ class GfoldInspiredMPC:
             else max(0.0, now - self.last_solve_time_s)
         )
         self.last_solve_time_s = now
+
+        if self.recovery_mode_active:
+            # Once the primary SOCP has failed, keep the flight in the explicit
+            # nonlinear-MPC recovery mode. Do not repeatedly spend time solving
+            # the same failing conic subproblem at every guidance update.
+            self.fallback_count += 1
+            self.status_counts["recovery-mode:replan"] = (
+                self.status_counts.get("recovery-mode:replan", 0) + 1
+            )
+            self.last_success = False
+            if state.shape == (6,) and np.all(np.isfinite(state)):
+                return self._run_recovery_mpc(state, float(wind_estimate), period)
+            return 0.0, 0.0
 
         try:
             if state.shape != (6,) or not np.all(np.isfinite(state)):
