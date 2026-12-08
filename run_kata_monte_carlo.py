@@ -571,12 +571,13 @@ def build_summary(
                 "Only actual y=0 ground-crossing events contribute touchdown metrics; non-landed cases "
                 "are reported under terminal_state_metrics. A plan is successful only after terminal, "
                 "physical-thrust, log-mass, path, slew, aerodynamic-reference and actuator-gain checks. "
-                "Failed conic statuses and SOCP rejection calls are counted individually. After an SOCP "
-                "rejection, the independent nonlinear receding-horizon recovery MPC is attempted; accepted "
-                "recovery candidates and invalid recovery candidates are reported separately. Emergency "
-                "state-feedback guidance is used only when recovery MPC cannot provide a finite bounded "
-                "candidate. Operational landing success includes the complete hybrid controller, not the "
-                "SOCP layer alone."
+                "Failed conic statuses are counted individually. After the first SOCP rejection, the independent "
+                "nonlinear receding-horizon recovery MPC is used for subsequent guidance updates. The "
+                "fallback_calls field counts every update not served by a newly accepted SOCP plan; "
+                "recovery attempts, accepted recovery candidates, and invalid recovery candidates are "
+                "reported separately. Emergency state-feedback guidance is used only when recovery MPC "
+                "cannot provide a finite bounded candidate. Operational landing success describes the "
+                "complete hybrid controller, not the SOCP layer alone."
             ),
         },
         "simulation_errors": [
@@ -976,7 +977,7 @@ def save_average_trajectory_plot(
         f"Plan success rate: {'n/a' if optimizer_data['guidance_plan_success_rate_percent'] is None else f'{optimizer_data['guidance_plan_success_rate_percent']:.2f}%'}",
         f"Conic optimal calls: {optimizer_data['optimal_conic_solver_calls']}/{optimizer_data['total_conic_solver_calls']}",
         f"Conic failures: {optimizer_data['failed_conic_solver_calls']}",
-        f"SOCP rejected plans: {optimizer_data['fallback_calls']}",
+        f"Non-SOCP fallback updates: {optimizer_data['fallback_calls']}",
         f"Recovery MPC accepted candidates: {optimizer_data.get('recovery_mpc_finite_candidates', 0)}",
         f"Emergency feedback calls: {optimizer_data.get('emergency_feedback_calls', optimizer_data['fallback_calls'])}",
         f"Plan status counts: {optimizer_data['termination_message_counts']}",
@@ -1302,7 +1303,7 @@ def run_experiment(args: argparse.Namespace) -> int:
     print("Conic solver status counts:")
     for status, count in summary["optimizer_diagnostics"]["conic_solver_status_counts"].items():
         print(f"  {count:>6}  {status}")
-    print(f"SOCP rejected plans: {summary['optimizer_diagnostics']['fallback_calls']}")
+    print(f"Non-SOCP fallback updates: {summary['optimizer_diagnostics']['fallback_calls']}")
     print(f"Recovery MPC accepted candidates: {summary['optimizer_diagnostics']['recovery_mpc_finite_candidates']}")
     print(f"Emergency feedback calls: {summary['optimizer_diagnostics']['emergency_feedback_calls']}")
     print(f"CSV: {csv_path.resolve()}")
