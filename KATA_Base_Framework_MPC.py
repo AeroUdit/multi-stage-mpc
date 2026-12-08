@@ -132,6 +132,9 @@ class SimulationResult:
     conic_solver_optimal_calls: int
     conic_solver_failure_calls: int
     conic_solver_status_counts: dict[str, int]
+    recovery_mpc_plan_calls: int
+    recovery_mpc_finite_candidates: int
+    recovery_mpc_invalid_candidates: int
     trajectory: Optional[np.ndarray] = None
 
 
@@ -1048,6 +1051,9 @@ def run_single_simulation(
         conic_solver_optimal_calls=controller.conic_optimal_count,
         conic_solver_failure_calls=controller.conic_failure_count,
         conic_solver_status_counts=controller.conic_status_counts.copy(),
+        recovery_mpc_plan_calls=controller.recovery_plan_calls,
+        recovery_mpc_finite_candidates=controller.recovery_finite_candidates,
+        recovery_mpc_invalid_candidates=controller.recovery_invalid_candidates,
         trajectory=trajectory_array,
     )
 
