@@ -8,13 +8,13 @@
 
 ## 1. Executive assessment
 
-**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The v5 candidate passed its same-seed 10-trial diagnostic (10/10) and six fixed-seed regression replays (6/6), but the subsequent independent audit found unresolved perfect-wind-information, terminal actuator allocation/rate-limit, and fallback-safety issues. Two defensive/reporting patches have been committed since v5; the final exact revision must pass the full validation battery after the remaining control-design issues are addressed. Appendix I supersedes the earlier GO decision in Appendix H. Do not begin the replacement 500-trial dataset yet.
+**Current readiness decision: NO-GO for the RSI 500-trial reliability run.** The L-BFGS-B v5 results in Sections 2–4 are historical baseline data for the legacy controller; they are not evidence about the active G-FOLD-inspired SOCP branch. The active candidate is on the gfold-inspired-guidance branch and has undergone a separate audit. Its first 10-trial run on commit 7e3efa2 produced 0/10 touchdowns. The 2.35/2.50/2.65 time-search and coast-to-brake reference changes are now being screened, but the exact latest 10-trial diagnostic and six-seed replay still must pass all landing and solver gates. Do not begin the 500-trial dataset.
 
-The original 10-trial experiment achieved 10 successful simulated landings out of 10, but only 38.25% of MPC solver calls reported successful convergence. The updated code increases the iteration budget, restores the standard line-search allowance, adjusts the finite-difference step, and records invalid-candidate fallback use separately. GitHub Actions now runs a repeatable 10-trial diagnostic and stores its CSV, JSON summary, and average-trajectory plot as an artifact.
+The earlier v5 experiment achieved 10/10 simulated landings, but that result applies only to the old controller and its narrow initial-state distribution. The active SOCP must be judged independently using its own exact commit, full landing criteria, plan/fallback diagnostics, and fixed-seed replay.
 
 This is a decision about the **quality and interpretability of the experiment**, not a claim that the ten simulated landings failed. All ten landings in the original baseline met the configured mission-success criteria.
 
-## 2. Latest 10-trial baseline
+## 2. Historical v5 10-trial baseline (legacy L-BFGS-B controller)
 
 The supplied run used base seed 20261206 and the following narrow initial-condition distributions:
 
@@ -53,7 +53,7 @@ The acceptance criteria were absolute landing offset below 2 m, absolute touchdo
 
 The 10/10 result is a sample estimate, not proof of a 100% underlying success probability. The confidence interval is wide because the sample size is small. The narrow initial-condition distribution must be stated explicitly; this experiment does not test a broad vehicle-entry envelope.
 
-## 3. Optimiser convergence issue
+## 3. Historical L-BFGS-B convergence issue (legacy controller)
 
 ### 3.1 What the 746 flags mean
 
@@ -111,7 +111,7 @@ Inspect `results/kata_mpc_monte_carlo_summary.json`. In addition to the terminat
 
 Do not treat a passing syntax check as proof of solver convergence. The patched-code 10-trial run must be reviewed before starting 500 trials.
 
-## 4. Development issues and how they were handled
+## 4. Historical development issues and mitigations
 
 | Issue encountered | Status | What has been done / what remains |
 |---|---|---|
@@ -143,32 +143,31 @@ These are scope limitations rather than software defects that can be considered 
 
 These limitations should appear in any RSI research description that discusses the scope of the KATA-MPC results.
 
-## 6. What is already in place for a larger experiment
+## 6. Repository tooling and historical validation
 
-The repository includes the controller, a repeatable Monte Carlo driver, dependency declarations, result-writing logic, an ensemble-average trajectory plot, optimiser telemetry, documentation, and automated checks. The latest GitHub Actions workflow completed successfully, including Python syntax checks and solver/plot smoke tests:
+The repository includes the controller, a repeatable Monte Carlo driver, dependency declarations, result-writing logic, an ensemble-average trajectory plot, optimiser telemetry, documentation, and automated checks. The linked run is a historical validation of an earlier controller revision and must not be used as proof that the current SOCP branch is validated:
 
-[Successful GitHub Actions run](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47624624616)
+[Historical Python validation run](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/47624624616)
 
-A passing smoke test confirms that the checked code paths execute; it does not establish optimiser convergence across a large trial set or validate the physical model.
+For the current branch, use only the checks linked from the latest commit and its current pull request. A passing unit-test suite confirms software properties; it does not establish landing reliability.
 
-## 7. Go/no-go criteria for the 500-trial run
+## 7. Current go/no-go criteria for the 500-trial run
 
-The 500-run batch should be approved only after the patched-code 10-trial diagnostic satisfies these checks:
+**Current decision: NO-GO.** The active candidate is the G-FOLD-inspired SOCP controller on the gfold-inspired-guidance branch. The first end-to-end 10-trial diagnostic at commit 7e3efa2 produced 0/10 touchdowns and exposed a summary-reporting exception. Subsequent commits repaired the reporting path and added plant/allocator actuator consistency, expanded time-of-flight candidates, vertical-priority emergency allocation, and a tilt-aware terminal braking envelope. Python validation has passed on the latest code revision, but the full 10-trial diagnostic and six historical-seed replay are still required on that revision.
 
-1. All ten trials complete without software exceptions.
-2. The JSON summary records the exact solver configuration and non-empty termination-message counts.
-3. Finite-candidate calls plus fallback calls equal total solver calls; fallback calls are inspected and there are no unexplained malformed candidates, non-finite outputs, or invalid-objective sentinel results.
-4. Iteration-limit exits are materially reduced from the former 60.68% of all solver calls, and abnormal line-search exits are no longer unexplained.
-5. Landing accuracy, touchdown velocities, fuel remaining, and runtime remain acceptable relative to the original 10-trial baseline.
-6. The exact commit, configuration, seed, CSV, JSON summary, and plot are preserved.
+The CI acceptance workflow now requires, for both the 10-trial batch and six historical replay cases:
+1. Exact requested, attempted, and completed trial counts, with no simulation exceptions or unattempted trials.
+2. Every case meets all four touchdown criteria: landing offset below 2 m, horizontal touchdown speed below 3 m/s, vertical touchdown speed below 5 m/s, and touchdown attitude within 5 degrees of vertical.
+3. Positive propellant remaining at touchdown.
+4. No SOCP-to-emergency fallback calls in the qualification set.
+5. Guidance-plan success/fallback accounting and conic-solver optimal/failure accounting reconcile exactly.
+6. CSV, JSON summary, and trajectory artifacts are retained even when a validation gate fails.
 
-The patched configuration is an evidence-based diagnostic change, not a proof of convergence. If the 10-trial results still show a large iteration-limit fraction, unexplained abnormal exits, or any fallback due to invalid optimiser output, do not launch the 500-run batch until that behaviour is understood. A good 10-trial check makes the larger batch appropriate to run; it does not validate the final 500-trial reliability estimate.
-
-**Final decision: GO for 500 trials under the tested configuration.** The patched 10-trial run is complete and met the pre-run diagnostic gate. This authorises the larger numerical experiment; it does not guarantee a 100% outcome or validate a broad entry envelope.
+Do not start 500 trials until the latest commit passes that entire 10+6 gate. If any trial misses a touchdown limit, hits a solver fallback, or has an accounting inconsistency, investigate and rerun only after a documented code correction. Preserve every failure and do not tune the controller during a qualification batch. A passing 10+6 screen is still not a statistical estimate of high reliability; it only qualifies the current candidate for the larger numerical experiment.
 
 ## 8. Expected duration and interpretation of 500 trials
 
-The supplied ten runs took 203.15 seconds, approximately 20.31 seconds per completed trial. At that measured rate, 500 sequential trials would take approximately 10,157 seconds, or 2 hours 49 minutes. Treat this as a planning estimate; actual runtime depends on solver workload and machine performance.
+The 203.15-second ten-run duration recorded in the historical v5 baseline is not a runtime estimate for the active SOCP controller. Measure the current candidate runtime from its completed 10-trial diagnostic before estimating the 500-trial batch duration. Actual runtime will depend on fixed-time solver workload, SCvx iteration count, and machine performance.
 
 If all 500 trials succeed, the sample success rate would be 100%, with a substantially narrower confidence interval than the ten-run result. That claim would still apply only to the tested simulation model, settings, and narrow initial-condition distributions. It would not demonstrate 100% real-world reliability or robustness over an untested entry envelope.
 
@@ -691,3 +690,198 @@ These papers do not prove that KATA-MPC is incorrect; they identify established 
 7. Run the automated workflow, the 10-trial same-seed diagnostic, and the six fixed-seed regression replay on the exact final commit. Only then begin a fresh 500-trial batch with immutable code and separate output paths.
 
 **Final audit disposition: NO-GO.** The v5 data may be retained as preliminary simulation evidence, with its assumptions stated. Do not use it as the final 500-trial RSI reliability result until the wind-information leak, terminal actuator allocation/rate consistency, fallback behaviour, and new regression tests have been addressed and validated.
+
+## Appendix J. G-FOLD-inspired SOCP guidance candidate
+
+**Development branch:** \`gfold-inspired-guidance\`  
+**Implementation status:** candidate implementation; diagnostic results pending  
+**Readiness decision:** **NO-GO for the 500-trial RSI reliability dataset until the new diagnostic and fixed-seed replay pass**
+
+### J.1 Architectural change
+
+The simulation's active powered-descent path now instantiates \`GfoldInspiredMPC\` from \`gfold_mpc.py\`. The previous nonlinear L-BFGS-B controller remains in \`KATA_Base_Framework_MPC.py\` as a historical comparison and for legacy diagnostic tests; it is no longer instantiated by \`run_single_simulation()\`.
+
+The new planner is inspired by the architecture of fuel-optimal powered-descent guidance: a constrained trajectory optimisation, receding-horizon replanning, explicit thrust magnitude and pointing constraints, and a fuel objective. It uses CVXPY with the CLARABEL conic solver.
+
+This is not a reproduction of the NASA/JPL G-FOLD source code. It does not claim the original G-FOLD lossless-convexification proof. G-FOLD's published work uses convex programming for fuel-optimal pinpoint descent and explicitly treats thrust bounds and pointing constraints. This implementation adds a simplified 2-D aerodynamic model through successive reference-trajectory linearisation, along with an approximate actuator-rate model. Those additions mean the overall sequential algorithm does not inherit a general global-optimality guarantee.
+
+### J.2 Mathematical formulation
+
+The control variable is inertial thrust acceleration:
+
+\[
+u_k = \frac{T_k}{m_k}\hat{t}_k,
+\qquad z_k=\ln(m_k),
+\qquad \gamma_k \geq \|u_k\|_2.
+\]
+
+Using the constant specific impulse approximation over one prediction interval,
+
+\[
+\dot z=-\frac{\|u\|_2}{I_{sp}g_0}.
+\]
+
+For each prediction interval \(h_k\), the translational discretisation is
+
+\[
+r_{k+1}=r_k+h_kv_k+\frac{h_k^2}{2}
+(u_k+a^{aero}_k+g),
+\]
+
+\[
+v_{k+1}=v_k+h_k(u_k+a^{aero}_k+g),
+\]
+
+\[
+z_{k+1}=z_k-\frac{h_k\gamma_k}{I_{sp}g_0}.
+\]
+
+The optimiser minimises integrated thrust-acceleration magnitude, with small control-smoothing and soft reserve penalties. Because \(\gamma_k\) is penalised and constrained above \(\|u_k\|_2\), it is driven to the thrust norm at an optimum unless another active constraint changes that trade.
+
+The main convex constraints include:
+
+- \(\|u_k\|_2\leq\gamma_k\), a second-order cone.
+- \(\gamma_k\leq4.5g\).
+- A conservative affine thrust cap based on the tangent lower bound of \(\exp(-z)\), ensuring that the relaxed acceleration cap does not exceed \(T_{\max}/m\).
+- An upward thrust cone with \(u_y\geq0\) and \(|u_x|\leq\tan(35^\circ)u_y\).
+- A nonnegative altitude path constraint.
+- A lower bound on log mass corresponding to dry mass.
+- Fixed-time terminal position \([0,0]\) and terminal velocity \([0,-1.8]\) m/s.
+
+The reserve penalty remains soft; 2,000 kg is not a hard protected residual. The planner tests a finite set of candidate times around the current ballistic time-to-go and performs up to four sequential aerodynamic-reference updates and accepts a plan only after the maximum reference aerodynamic-acceleration change is within 1.0 m/s². A warm start is shifted by interpolation in elapsed physical time, instead of discarding a fixed control block when the update interval changes.
+
+### J.3 Findings from the prior audit and implemented changes
+
+| Earlier finding | Change in this candidate | Remaining limitation |
+|---|---|---|
+| Perfect access to hidden true wind | Delayed, noisy, low-pass filtered wind measurement is passed to guidance | Sensor noise/delay are assumed stress-test values, not calibrated hardware data |
+| Throttle calculated before pointing-angle clipping | Terminal allocator clips the angle and rate first, then calculates throttle to preserve vertical braking authority | Vertical priority can sacrifice lateral correction; full 6-DoF control is absent |
+| Invalid MPC result reused stale/zero command | Invalid or infeasible SOCP invokes state-based emergency braking/landing feedback | Backup is not a certified abort or safety controller |
+| Touchdown attitude omitted | Success now also requires attitude within 5 degrees of vertical | One planar angle only; no angular-rate or structural-load criteria |
+| Warm-start shift ignored variable update interval | Controls are interpolated in physical prediction time | The approximation still needs performance/ablation testing |
+| Nonlinear L-BFGS-B used for main path | Main path uses a convex SOCP with explicit thrust cone and log-mass fuel model | Aerodynamic reference updates and time-of-flight selection remain sequential/heuristic |
+
+### J.4 Terminal and fallback control
+
+Below 100 m, a terminal feedback law is used. It tracks the variable-mass thrust-aware descent-speed envelope and applies proportional/derivative lateral correction. Its allocator calculates the achievable thrust axis after applying the pointing cone and rate limit. The requested lateral thrust angle fades from 35 degrees at the handover altitude to the 5-degree touchdown attitude limit at ground level. When the lateral request is infeasible, vertical braking is prioritised. The SOCP's first planned acceleration is converted back to throttle using current mass every simulation step, preventing a held throttle fraction from unintentionally increasing acceleration as mass falls.
+
+If no valid fixed-time SOCP solution is available, a state-based backup controller recomputes thrust from the current observed state and wind estimate. It does not simply reuse the previous optimiser command. It is a numerical/model fallback within this simulation only; it is not a flight-qualified fault-management mode.
+
+### J.5 Wind and touchdown criteria
+
+The plant's hidden Ornstein–Uhlenbeck wind state is no longer passed directly to guidance. A synthetic sensor interface adds 5 m/s standard deviation noise, 0.4 s delay, and a 1.0 s low-pass filter time constant. These settings make the information path explicit but are not justified as real sensor specifications. They must be varied in a sensitivity study.
+
+Mission success now requires:
+
+- \(|x_{touchdown}|<2\) m.
+- \(|v_{x,touchdown}|<3\) m/s.
+- \(|v_{y,touchdown}|<5\) m/s.
+- Planar body/thrust-axis deviation from vertical below 5 degrees.
+
+### J.6 Ignition threshold correction
+
+The powered-descent trigger now estimates vertical stopping distance using the current one-step fuel-limited thrust, not the nominal full-tank thrust. It also projects the maximum 35-degree pointing demand into vertical braking authority and applies a 1.30 distance multiplier plus a 75 m margin. When the remaining thrust cannot create positive vertical braking acceleration, the trigger fires immediately rather than assuming an artificial minimum deceleration. A unit test verifies this near-dry-mass edge case. This trigger is a conservative heuristic, not a formal reachable-set or propellant-feasibility guarantee.
+
+### J.7 Required validation and interpretation
+
+The new implementation adds unit tests for:
+
+1. CVXPY DCP compliance of the SOCP transcription.
+2. A local fixed-time SOCP solve with terminal position, velocity, and direction-slew checks.
+3. Delayed/filtered wind-estimator behaviour.
+4. Terminal angle and gimbal-rate bounds.
+5. Nonzero emergency thrust when the state requires vertical braking.
+6. Log-mass propellant-dynamics identity.
+
+The GitHub Actions workflow compiles the new module and runs these tests, then runs the ten same-seed trials and the six historical failure-seed replay. The candidate must be evaluated using the exact branch commit. Solver feasibility, backup-guidance use, simulation exceptions, each touchdown limit, propellant residual, and confidence intervals are all separate diagnostics.
+
+No Monte Carlo success metrics are stated in this appendix until those exact workflows have completed. A passing unit test demonstrates a local software property, not vehicle reliability. A ten-trial diagnostic is a screening test, not a reliable estimate of a high success probability. The 500-trial set must remain blocked until the new controller passes the diagnostic/replay, and all failures in the final set must be retained.
+
+### J.8 Research basis
+
+The design choices are informed by:
+
+- Açıkmeşe and Ploen, “Convex Programming Approach to Powered Descent Guidance for Mars Landing,” *Journal of Guidance, Control, and Dynamics* (2007), DOI [10.2514/1.27553](https://doi.org/10.2514/1.27553).
+- “Lossless Convexification of Powered-Descent Guidance with Non-convex Thrust Bound and Pointing Constraints,” *American Control Conference* (2011), DOI [10.1109/ACC.2011.5990959](https://doi.org/10.1109/ACC.2011.5990959).
+- NASA Tech Brief, “Powered Descent Guidance with General Thrust-Pointing Constraints” (2013), [NTRS 20130009793](https://ntrs.nasa.gov/citations/20130009793).
+- CVXPY's [solver and installation documentation](https://www.cvxpy.org/install/).
+
+**Current disposition: NO-GO for the 500-trial RSI evidence run until the candidate's CI diagnostic and six-seed replay are completed and reviewed.** This is a research-simulation controller, not a flight-control implementation.
+
+
+## Appendix K. Corrections after the first G-FOLD diagnostic
+
+**Assessment date:** 7 December 2026  
+**Diagnostic source revision:** 7e3efa2de8a340dae5d59e78d7879211ffec57f5  
+**Disposition:** **NO-GO.** The first full diagnostic on this revision produced no touchdowns.
+
+### K.1 Observed failure
+
+The first G-FOLD-branch 10-trial run completed all ten simulations but none reached touchdown before the simulation time limit. The reported horizontal offsets were approximately 8.8–9.9 km, and vertical speeds at the simulation cutoff were approximately 270–286 m/s downward. The per-trial guidance failure counter was 81. These are failed landings. The workflow also terminated while printing its summary because the report still referenced the removed completed_trials_denominator field; this prevented the six-seed replay and final output validation from running.
+
+The time-of-flight candidate set in that revision ended at 1.15 times ballistic time-to-go. A bounded-acceleration reachability check indicates that this upper bound is too short for the configured terminal position and low terminal-speed constraints in the initial entry case, especially after the 35-degree thrust cone reduces vertical acceleration. This is a model-based diagnosis, not proof that the expanded candidate set will solve the mission.
+
+### K.2 Guidance and plant consistency changes
+
+The correction set makes the existing plant gimbal model explicit as a rate-saturated first-order actuator with a 1.0 s time constant and 20 degrees/s maximum rate. The numerical integrator uses the closed-form actuator state at the midpoint and end of each integration interval. The terminal allocator predicts the same midpoint response when calculating the vertical thrust component.
+
+The first SOCP control vector is now treated as a time-averaged thrust-acceleration vector over its actual first interval. The actuator allocator numerically inverts the first-order response to find a setpoint that produces the requested average thrust direction and compensates throttle for the reduced average-vector magnitude during slewing. Physical thrust limits are checked after this compensation. The SOCP first-stage cone uses the set of average directions achievable from the current actuator state; its log-mass, thrust-cap and 4.5-g constraints account for the corresponding physical acceleration. Successive-convexification must also converge the first-stage actuator gain.
+
+Future control intervals still use a direction-rate approximation. The controller is therefore not a full attitude-state or six-degree-of-freedom optimiser, and this correction must not be described as complete actuator-dynamics optimisation.
+
+### K.3 Time search and backup allocation
+
+The fixed-time search now tests 1.20, 1.35 and 1.50 multiples of the current ballistic estimate instead of 0.85, 1.00 and 1.15. The new range is intended to include longer trajectories that can satisfy the touchdown speed boundary condition. It remains a finite heuristic search; infeasibility is still possible.
+
+The emergency guidance law now clips lateral demand using the same altitude-dependent thrust-angle envelope as the terminal law, rather than allowing large lateral error to consume braking authority without an explicit vertical-priority limit. It remains an unqualified simulation fallback.
+
+### K.4 Reporting and CI changes
+
+The Monte Carlo driver now uses the current summary schema consistently when printing the run summary and drawing the average-trajectory plot. The CI gate checks both the 10-trial experiment and the six fixed-seed replays. It verifies exact trial counts, absence of simulation exceptions, all four touchdown criteria (position, horizontal speed, vertical speed and attitude), positive propellant residual, plan/candidate/fallback accounting, and conic-solver accounting. Diagnostic artifacts are uploaded even when a validation step fails, so failed runs remain inspectable.
+
+### K.5 Validation still required
+
+These code changes are not evidence of successful landings. The updated unit suite, local SOCP test, ten-trial batch and six-seed replay must all complete on the same new commit. A result with any no-touchdown trial, failed touchdown threshold, solver fallback, or accounting inconsistency remains a NO-GO for the 500-trial dataset. Even a passing 10+6 screening battery does not establish a 500-trial reliability rate or validate the simplified 2-D model against a real vehicle.
+
+### K.6 Terminal descent-speed envelope consistency
+
+The terminal braking-speed reference previously used full vertical thrust acceleration even when the lateral guidance envelope permitted up to 35 degrees of tilt. This could overestimate the vertical deceleration available to the terminal controller. The reference now multiplies available thrust acceleration by the cosine of the altitude-dependent permitted tilt before applying the braking safety factor. Regression tests check the 100 m handover against the vertical-thrust assumption and verify the touchdown-speed target at ground level.
+
+## Appendix L. Feasibility-seed and horizon correction
+
+The latest completed diagnostic on source revision c5afe6e0d32428684ed96de94169f08f96cf11ec showed 0/10 landings and 0/6 historical seed replays. All guidance-plan attempts selected emergency backup; no SOCP plan passed validation. The 10-trial mean propellant remaining was effectively zero and the simulation reached the 240.2 s time limit without touchdown. This is an unambiguous NO-GO.
+
+The prior first-plan warm start was identically zero thrust. For candidate horizons longer than the ballistic time-to-ground, the reference rollout could pass through the ground early; its altitude was clamped at zero while aerodynamic forces continued to be evaluated on that unphysical below-ground descent. The previous candidate times (1.20, 1.35, 1.50 times ballistic time-to-go) also did not include the longer smooth coast/brake profiles needed under the configured pointing and slew constraints.
+
+The next candidate revision replaces the all-zero initial reference with a quintic Hermite coast-to-brake reference that matches initial position and velocity and the fixed terminal position/velocity. The reference starts with a thrust-free acceleration boundary condition, ends with a gentle terminal acceleration condition, and iterates the aerodynamic acceleration and log-mass profile using the plant's aerodynamic model. It is an initial SCvx reference only; it does not relax the SOCP's physical constraints or landing criteria. The time search is expanded to 2.35, 2.50 and 2.65 times the ballistic estimate and the maximum prediction grid is increased from 36 to 64 intervals.
+
+The revised controller must demonstrate actual SOCP plan acceptance and all 10+6 landing outcomes before being considered for the 500-run study. The earlier 0/10 and 0/6 data remain archived and must not be overwritten or excluded from the research record.
+
+## Appendix M. 500-trial execution and checkpoint integrity
+
+The Monte Carlo driver now supports deterministic trial-level checkpointing and a hard GO-manifest gate for 500 or more trials. The acceptance workflow creates `results/KATA_MPC_500_RUN_GO.json` only after ten screening cases and six historical-seed replays all satisfy the landing limits with zero simulation exceptions and zero emergency-guidance fallbacks. The runner compares the manifest's repository-content fingerprint to the current checkout and refuses to start if any fingerprinted repository file differs.
+
+After each trial CSV row is flushed, an atomic JSON sidecar records the exact experiment signature, elapsed cumulative wall time, and recorded trial indices. The signature includes the source commit, repository fingerprint, tracked and untracked working-tree content outside generated results, Python and package versions, solver/environment metadata, base seed, exact trial-index list, simulation/guidance parameters, and output paths.
+
+Resume mode verifies the checkpoint against the current configuration and checks the CSV schema, trial IDs, derived seeds, status values and duplicate rows. It can recover a CSV row flushed immediately before a process interruption that prevented the sidecar from being updated. It refuses to resume if the checkpoint claims rows missing from the CSV, if completed trajectory files are missing/corrupt, or if the source revision, random seed, configuration, output paths or trial set differs. A simulation exception is retained as a terminal failed trial record; it is not silently retried on resume.
+
+The 500-trial command and matching resume command are documented in the README. They are intentionally marked as blocked until the latest source revision passes the full fixed-seed 10+6 landing gate. A resume is not a mechanism for joining different code revisions; any controller correction requires a new, separately identified experiment.
+
+Checkpoint tests cover matching resume, output-path and source-revision mismatches, wrong trial seeds, duplicate rows, missing checkpoint rows, and the crash window between a flushed CSV row and checkpoint update. Qualification-manifest tests check a valid GO document, mismatched repository fingerprints, and fallback rejection.
+
+## Appendix N. Machine-enforced 500-trial qualification
+
+A 500-or-more-trial invocation now requires a GO manifest at the configured path (default: `results/KATA_MPC_500_RUN_GO.json`). The CI workflow creates this file only after its 10-trial and six-seed replay validation step completes successfully. The manifest contains the 10/10 and 6/6 outcomes, simulation-error counts, emergency fallback counts, source revision, repository-content fingerprint, and GitHub Actions run link.
+
+The repository fingerprint is content-based so that a pull-request merge checkout and the corresponding feature-branch checkout can be compared even when their Git commit identifiers differ. It hashes tracked and untracked repository files while excluding generated files under `results/`, Python bytecode, virtual environments and local test/tool caches. The runner verifies this fingerprint and the manifest's acceptance fields before a 500-trial run. A different source file, test, dependency or workflow invalidates the certificate. The manifest itself can be carried in the diagnostic artifact and placed in `results/` in the qualified Codespaces checkout; it does not need to be committed.
+
+The certificate is an execution gate, not a claim of flight readiness. It only authorises the specified numerical experiment under the qualified model, initial-condition distribution and disturbance assumptions. The active system remains NO-GO until the workflow generates a valid certificate for the exact current repository fingerprint.
+
+
+## Appendix O. Distinguishing touchdown from terminal state in Monte Carlo results
+
+The simulator's result object preserves the final integrated state in fields historically named landing_x, landing_vx and landing_vy even when the vehicle reaches the simulation time limit above the ground. Those values are not touchdown measurements. The Monte Carlo runner now handles this explicitly: for a completed trial with no y=0 ground crossing, CSV touchdown fields (landing position, touchdown velocities, and landing attitude) are empty, and the final simulated state is stored under terminal_x, terminal_vx, terminal_vy, terminal_theta, terminal_tilt_deg and final_altitude_m. When the vehicle actually crosses y=0, both touchdown and terminal state are retained.
+
+Summary touchdown metrics and touchdown histograms use only rows with landed=1 and report the touchdown sample count. Terminal-state metrics use all completed simulations. The ensemble-average trajectory remains a statistical average of the saved trajectories; the plotted individual touchdown markers include only actual ground crossings. Per-trial console output labels non-landed endpoints as terminal states rather than touchdowns.
+
+Regression tests verify both landed and non-landed row conversion and confirm that a no-touchdown trial contributes no touchdown mean while remaining present in terminal-state statistics. This prevents failed flights from being relabelled as successful contact events or contaminating touchdown accuracy averages.

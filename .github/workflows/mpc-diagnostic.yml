@@ -4,16 +4,17 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "KATA_Base_Framework_MPC.py"
-      - "run_kata_monte_carlo.py"
-      - "requirements.txt"
-      - ".github/workflows/mpc-diagnostic.yml"
+  pull_request:
+    branches: [main]
 
 jobs:
+  validate:
+    uses: ./.github/workflows/python-syntax.yml
+
   diagnostic:
+    needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -48,41 +49,174 @@ jobs:
             --save-trajectories \
             --trajectory-dir results/ci_failed_seed_trajectories
 
-      - name: Validate diagnostic output structure
+      - name: Validate 10-trial and six-seed landing outcomes
+        shell: python {0}
         run: |
-          python - <<'PY'
+          import csv
           import json
           from pathlib import Path
 
-          path = Path("results/ci_kata_mpc_monte_carlo_summary.json")
-          summary = json.loads(path.read_text(encoding="utf-8"))
-          execution = summary["execution"]
-          diagnostics = summary["optimizer_diagnostics"]
+          cases = [
+              (
+                  "10-trial diagnostic",
+                  Path("results/ci_kata_mpc_monte_carlo_summary.json"),
+                  Path("results/ci_kata_mpc_monte_carlo.csv"),
+                  10,
+                  list(range(1, 11)),
+              ),
+              (
+                  "six historical seed replay",
+                  Path("results/ci_failed_seed_replay_summary.json"),
+                  Path("results/ci_failed_seed_replay.csv"),
+                  6,
+                  [12, 15, 31, 37, 38, 40],
+              ),
+          ]
 
-          assert execution["completed_trials"] == 10, execution
-          assert execution["simulation_errors"] == 0, execution
-          assert diagnostics["total_solver_calls"] > 0, diagnostics
-          assert diagnostics["finite_candidate_calls"] + diagnostics["fallback_calls"] == diagnostics["total_solver_calls"], diagnostics
-          assert diagnostics["termination_message_counts"], diagnostics
-          print("10-trial diagnostic structure passed.")
-          print("Mission successes:", summary["mission_success"]["successful_trials"], "/ 10")
-          print("Solver success rate:", diagnostics["solver_success_rate_percent"])
-          print("Termination messages:", diagnostics["termination_message_counts"])
-          print("Fallback calls:", diagnostics["fallback_calls"])
-          PY
+          limits = {
+              "absolute_landing_offset_m": 2.0,
+              "absolute_touchdown_vx_m_s": 3.0,
+              "absolute_touchdown_vy_m_s": 5.0,
+              "landing_tilt_deg": 5.0,
+          }
+
+          for label, summary_path, csv_path, expected, expected_indices in cases:
+              summary = json.loads(summary_path.read_text(encoding="utf-8"))
+              execution = summary["execution"]
+              mission = summary["mission_success"]
+              diagnostics = summary["optimizer_diagnostics"]
+
+              assert execution["requested_trials"] == expected, (label, execution)
+              assert execution["attempted_trials"] == expected, (label, execution)
+              assert execution["completed_trials"] == expected, (label, execution)
+              assert execution["simulation_errors"] == 0, (label, execution)
+              assert execution["not_attempted_trials"] == 0, (label, execution)
+              assert execution["trial_indices"] == expected_indices, (label, execution)
+              assert mission["successful_trials"] == expected, (label, mission)
+              assert mission["attempted_trials_denominator"] == expected, (label, mission)
+
+              total_plans = diagnostics["total_guidance_plan_attempts"]
+              successful_plans = diagnostics["successful_guidance_plans"]
+              fallbacks = diagnostics["fallback_calls"]
+              total_conic = diagnostics["total_conic_solver_calls"]
+              optimal_conic = diagnostics["optimal_conic_solver_calls"]
+              failed_conic = diagnostics["failed_conic_solver_calls"]
+
+              assert total_plans > 0, (label, diagnostics)
+              assert successful_plans + fallbacks == total_plans, (label, diagnostics)
+              assert diagnostics["finite_candidate_calls"] == successful_plans, (label, diagnostics)
+              assert fallbacks == 0, (label, diagnostics)
+              assert total_conic == optimal_conic + failed_conic, (label, diagnostics)
+              assert diagnostics["conic_solver_status_counts"], (label, diagnostics)
+
+              with csv_path.open(newline="", encoding="utf-8") as handle:
+                  rows = list(csv.DictReader(handle))
+              assert len(rows) == expected, (label, len(rows))
+              for row in rows:
+                  assert row["status"] == "completed", (label, row)
+                  assert int(row["success"]) == 1, (label, row)
+                  for field, limit in limits.items():
+                      assert float(row[field]) < limit, (label, field, row[field])
+                  assert float(row["fuel_remaining_kg"]) > 0.0, (label, row)
+
+              print(
+                  f"{label}: {expected}/{expected} landings passed; "
+                  f"{successful_plans}/{total_plans} guidance plans accepted; "
+                  f"{optimal_conic}/{total_conic} conic solves optimal."
+              )
+
+          print("All diagnostic acceptance checks passed.")
+          
+      - name: Generate the 500-trial GO qualification manifest
+        if: success()
+        shell: python {0}
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          import run_kata_monte_carlo as mc
+
+          cases = {
+              "ten_trial": (
+                  Path("results/ci_kata_mpc_monte_carlo_summary.json"),
+                  10,
+              ),
+              "six_seed_replay": (
+                  Path("results/ci_failed_seed_replay_summary.json"),
+                  6,
+              ),
+          }
+
+          acceptance = {}
+          for name, (summary_path, expected) in cases.items():
+              summary = json.loads(summary_path.read_text(encoding="utf-8"))
+              execution = summary["execution"]
+              mission = summary["mission_success"]
+              diagnostics = summary["optimizer_diagnostics"]
+              acceptance[name] = {
+                  "attempted_trials": execution["attempted_trials"],
+                  "completed_trials": execution["completed_trials"],
+                  "successful_trials": mission["successful_trials"],
+                  "simulation_errors": execution["simulation_errors"],
+                  "backup_guidance_calls": diagnostics["fallback_calls"],
+                  "all_touchdown_limits_passed": (
+                      execution["attempted_trials"] == expected
+                      and execution["completed_trials"] == expected
+                      and mission["successful_trials"] == expected
+                      and execution["simulation_errors"] == 0
+                      and diagnostics["fallback_calls"] == 0
+                  ),
+              }
+
+          manifest = {
+              "schema_version": 1,
+              "status": "GO",
+              "code_fingerprint": mc.source_fingerprint(),
+              "source_revision": mc.source_revision(),
+              "qualification": "10 fixed-seed trials plus six historical-seed replays",
+              "acceptance": acceptance,
+              "workflow": {
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "commit_sha": os.environ["GITHUB_SHA"],
+                  "ref": os.environ["GITHUB_REF"],
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "url": (
+                      os.environ["GITHUB_SERVER_URL"]
+                      + "/"
+                      + os.environ["GITHUB_REPOSITORY"]
+                      + "/actions/runs/"
+                      + os.environ["GITHUB_RUN_ID"]
+                  ),
+              },
+          }
+          output = Path("results/KATA_MPC_500_RUN_GO.json")
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_text(json.dumps(manifest, indent=2) + "\\n", encoding="utf-8")
+          print("Created GO manifest for fingerprint:", manifest["code_fingerprint"])
 
       - name: Upload diagnostic outputs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: kata-mpc-10-trial-diagnostic
           path: |
+            results/KATA_MPC_500_RUN_GO.json
             results/ci_kata_mpc_monte_carlo.csv
             results/ci_kata_mpc_monte_carlo_summary.json
+            results/ci_kata_mpc_monte_carlo_summary.json.checkpoint.json
             results/ci_kata_mpc_average_trajectory.png
             results/ci_kata_mpc_trajectories/*.npz
             results/ci_failed_seed_replay.csv
             results/ci_failed_seed_replay_summary.json
+            results/ci_failed_seed_replay_summary.json.checkpoint.json
             results/ci_failed_seed_replay_average.png
             results/ci_failed_seed_trajectories/*.npz
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14

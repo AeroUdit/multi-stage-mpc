@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -30,12 +32,14 @@ from typing import Any
 
 import numpy as np
 import scipy
+import cvxpy as cp
 
 # Select a non-interactive backend before the controller imports pyplot.
 import matplotlib
 matplotlib.use("Agg")
 
 import KATA_Base_Framework_MPC as kata
+import gfold_mpc
 
 
 CSV_FIELDS = [
@@ -45,12 +49,19 @@ CSV_FIELDS = [
     "landing_x_m", "absolute_landing_offset_m",
     "touchdown_vx_m_s", "absolute_touchdown_vx_m_s",
     "touchdown_vy_m_s", "absolute_touchdown_vy_m_s",
+    "landing_theta_rad", "landing_tilt_deg",
+    "terminal_x_m", "terminal_offset_m",
+    "terminal_vx_m_s", "terminal_vy_m_s", "terminal_theta_rad", "terminal_tilt_deg",
     "fuel_remaining_kg", "fuel_consumed_kg", "flight_time_s",
     "final_altitude_m", "optimizer_nonconvergence_flags",
     "optimizer_solve_count", "optimizer_successful_solves",
     "optimizer_total_nfev", "optimizer_total_nit", "optimizer_status_counts",
     "optimizer_finite_candidates", "optimizer_fallback_count",
     "optimizer_invalid_candidates",
+    "conic_solver_calls", "conic_solver_optimal_calls",
+    "conic_solver_failure_calls", "conic_solver_status_counts",
+    "recovery_mpc_plan_calls", "recovery_mpc_finite_candidates",
+    "recovery_mpc_invalid_candidates",
     "error_type", "error_message",
 ]
 
@@ -77,8 +88,19 @@ def trial_seed_for(base_seed: int, trial_index: int) -> int:
 
 
 def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[str, Any]:
+    """Record touchdown metrics only for actual ground-contact events."""
     initial_fuel = kata.MAIN_FUEL_START + kata.RESERVE_FUEL_START
     fuel_remaining = float(result.fuel_remaining)
+    terminal_x = float(result.landing_x)
+    terminal_vx = float(result.landing_vx)
+    terminal_vy = float(result.landing_vy)
+    terminal_theta = float(result.landing_theta)
+    landed = bool(result.landed)
+
+    # run_single_simulation stores the final simulated state in the historical
+    # landing_* result fields even when the time limit expires above ground.
+    # Preserve that state under terminal_* and only populate touchdown fields
+    # when the simulator actually interpolated a y=0 ground crossing.
     return {
         "trial": trial,
         "trial_seed": seed,
@@ -87,14 +109,24 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "initial_altitude_m": float(result.initial_y),
         "initial_vx_m_s": float(result.initial_vx),
         "initial_vy_m_s": float(result.initial_vy),
-        "landed": int(bool(result.landed)),
+        "landed": int(landed),
         "success": int(bool(result.success)),
-        "landing_x_m": float(result.landing_x),
-        "absolute_landing_offset_m": abs(float(result.landing_x)),
-        "touchdown_vx_m_s": float(result.landing_vx),
-        "absolute_touchdown_vx_m_s": abs(float(result.landing_vx)),
-        "touchdown_vy_m_s": float(result.landing_vy),
-        "absolute_touchdown_vy_m_s": abs(float(result.landing_vy)),
+        "landing_x_m": terminal_x if landed else "",
+        "absolute_landing_offset_m": abs(terminal_x) if landed else "",
+        "touchdown_vx_m_s": terminal_vx if landed else "",
+        "absolute_touchdown_vx_m_s": abs(terminal_vx) if landed else "",
+        "touchdown_vy_m_s": terminal_vy if landed else "",
+        "absolute_touchdown_vy_m_s": abs(terminal_vy) if landed else "",
+        "landing_theta_rad": terminal_theta if landed else "",
+        "landing_tilt_deg": (
+            abs(math.degrees(terminal_theta - math.pi / 2.0)) if landed else ""
+        ),
+        "terminal_x_m": terminal_x,
+        "terminal_offset_m": abs(terminal_x),
+        "terminal_vx_m_s": terminal_vx,
+        "terminal_vy_m_s": terminal_vy,
+        "terminal_theta_rad": terminal_theta,
+        "terminal_tilt_deg": abs(math.degrees(terminal_theta - math.pi / 2.0)),
         "fuel_remaining_kg": fuel_remaining,
         "fuel_consumed_kg": max(0.0, initial_fuel - fuel_remaining),
         "flight_time_s": float(result.flight_time),
@@ -108,6 +140,13 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "optimizer_finite_candidates": int(result.optimizer_finite_candidates),
         "optimizer_fallback_count": int(result.optimizer_fallback_count),
         "optimizer_invalid_candidates": int(result.optimizer_invalid_candidates),
+        "conic_solver_calls": int(result.conic_solver_calls),
+        "conic_solver_optimal_calls": int(result.conic_solver_optimal_calls),
+        "conic_solver_failure_calls": int(result.conic_solver_failure_calls),
+        "conic_solver_status_counts": json.dumps(result.conic_solver_status_counts, sort_keys=True),
+        "recovery_mpc_plan_calls": int(getattr(result, "recovery_mpc_plan_calls", 0)),
+        "recovery_mpc_finite_candidates": int(getattr(result, "recovery_mpc_finite_candidates", 0)),
+        "recovery_mpc_invalid_candidates": int(getattr(result, "recovery_mpc_invalid_candidates", 0)),
         "error_type": "",
         "error_message": "",
     }
@@ -143,15 +182,144 @@ def metric_summary(values: list[float]) -> dict[str, float | None]:
     }
 
 
-def source_revision() -> str | None:
-    """Return the checked-out Git commit when the runner is inside a repository."""
+QUALIFICATION_MANIFEST_SCHEMA = 1
+QUALIFICATION_MANIFEST_DEFAULT = "results/KATA_MPC_500_RUN_GO.json"
+GENERATED_REPOSITORY_DIRECTORIES = {
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".venv", "venv", "node_modules", ".ipynb_checkpoints",
+}
+GENERATED_REPOSITORY_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+
+
+def is_generated_repository_path(relative_path: str) -> bool:
+    """Return True for result files, interpreter caches, and local build artefacts."""
+    normalized = relative_path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    parts = normalized.split("/")
+    name = parts[-1] if parts else ""
+    return (
+        normalized.startswith("results/")
+        or any(part in GENERATED_REPOSITORY_DIRECTORIES for part in parts)
+        or Path(name).suffix.lower() in GENERATED_REPOSITORY_SUFFIXES
+        or name in {".coverage", ".DS_Store"}
+    )
+
+
+def source_fingerprint() -> str:
+    """Hash repository contents while excluding generated results.
+
+    The fingerprint is intentionally content-based rather than commit-based:
+    a GitHub pull_request workflow checks out a synthetic merge commit, while
+    a researcher will usually run from the feature-branch commit. Identical
+    repository contents must produce the same qualification fingerprint.
+    """
+    root = Path(__file__).resolve().parent
     try:
-        return subprocess.check_output(
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "-z"], cwd=root, stderr=subprocess.DEVNULL
+        ).split(b"\0")
+        untracked = subprocess.check_output(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+        ).split(b"\0")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(
+            "A Git-managed repository is required to calculate the 500-trial qualification fingerprint."
+        ) from exc
+
+    relative_paths = {
+        os.fsdecode(raw_path)
+        for raw_path in tracked + untracked
+        if raw_path
+        and not is_generated_repository_path(os.fsdecode(raw_path))
+    }
+    if not relative_paths:
+        raise RuntimeError("The repository contains no fingerprintable source files.")
+
+    digest = hashlib.sha256()
+    for relative_path in sorted(relative_paths):
+        path = root / relative_path
+        digest.update(relative_path.encode("utf-8"))
+        digest.update(b"\0")
+        if path.is_file():
+            digest.update(path.read_bytes())
+        else:
+            # A tracked source file deleted in the working tree also changes
+            # the fingerprint; it must not be treated as the old version.
+            digest.update(b"<missing>")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def load_qualification_manifest(
+    manifest_path: Path,
+    expected_fingerprint: str,
+) -> dict[str, Any]:
+    """Validate the machine-generated GO certificate before a 500-trial run."""
+    if not manifest_path.is_file():
+        raise ValueError(
+            f"500-trial execution is blocked: qualification manifest not found at {manifest_path}. "
+            "Obtain it from a successful latest-commit 10-trial plus six-seed diagnostic artifact."
+        )
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read qualification manifest {manifest_path}: {exc}") from exc
+
+    if manifest.get("schema_version") != QUALIFICATION_MANIFEST_SCHEMA:
+        raise ValueError("Qualification manifest schema version is unsupported.")
+    if manifest.get("status") != "GO":
+        raise ValueError("Qualification manifest does not contain a GO decision.")
+    if manifest.get("code_fingerprint") != expected_fingerprint:
+        raise ValueError(
+            "Qualification manifest belongs to different repository contents. "
+            "Re-run the 10+6 acceptance gate after any source, dependency, test, or workflow change."
+        )
+
+    acceptance = manifest.get("acceptance", {})
+    expected_cases = {
+        "ten_trial": 10,
+        "six_seed_replay": 6,
+    }
+    for case_name, expected_count in expected_cases.items():
+        case = acceptance.get(case_name, {})
+        if (
+            case.get("attempted_trials") != expected_count
+            or case.get("completed_trials") != expected_count
+            or case.get("successful_trials") != expected_count
+            or case.get("simulation_errors") != 0
+            or case.get("backup_guidance_calls") != 0
+            or case.get("all_touchdown_limits_passed") is not True
+        ):
+            raise ValueError(
+                f"Qualification manifest failed acceptance requirements for {case_name}."
+            )
+
+    return manifest
+
+
+def source_revision() -> str | None:
+    """Return the commit plus a hash of tracked source changes, excluding result outputs."""
+    root = Path(__file__).resolve().parent
+    try:
+        head = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parent,
+            cwd=root,
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
+        diff = subprocess.check_output(
+            ["git", "diff", "--binary", "HEAD", "--", ".", ":!results/**"],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        if diff:
+            digest = hashlib.sha256(diff.encode("utf-8")).hexdigest()[:16]
+            return f"{head}-dirty-{digest}"
+        return head
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -159,13 +327,16 @@ def source_revision() -> str | None:
 def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
     """Record the parameter ranges and disturbances used by this experiment."""
     return {
-        "controller": "KATA_Base_Framework_MPC.py",
+        "controller": "gfold_mpc.py (G-FOLD-inspired successive-convexification SOCP)",
         "source_revision": source_revision(),
+        "source_fingerprint": source_fingerprint(),
         "runtime_environment": {
             "python_version": platform.python_version(),
             "numpy_version": np.__version__,
             "scipy_version": scipy.__version__,
+            "cvxpy_version": cp.__version__,
             "matplotlib_version": matplotlib.__version__,
+            "conic_solver": "CLARABEL",
         },
         "driver": "run_kata_monte_carlo.py",
         "base_random_seed": base_seed,
@@ -179,47 +350,70 @@ def experiment_metadata(base_seed: int, requested_runs: int) -> dict[str, Any]:
         "disturbances": {
             "wind_stationary_std_m_s": kata.WIND_STD,
             "wind_correlation_time_s": kata.WIND_CORRELATION_TIME,
+            "wind_sensor_measurement_std_m_s": kata.WIND_SENSOR_STD,
+            "wind_sensor_delay_s": kata.WIND_SENSOR_DELAY,
+            "wind_estimator_filter_time_constant_s": 1.0,
             "sensor_position_std_m": kata.SENSOR_POSITION_STD,
             "sensor_velocity_std_m_s": kata.SENSOR_VELOCITY_STD,
+            "wind_truth_directly_exposed_to_guidance": False,
+            "wind_sensor_parameters_are_assumed_stress_test_values": True,
         },
         "simulation": {
             "time_step_s": kata.SIMULATION_DT,
             "maximum_flight_time_s": kata.MAX_FLIGHT_TIME,
-            "prediction_horizon_s": kata.PREDICTION_STEPS * kata.PREDICTION_DT,
-            "prediction_steps": kata.PREDICTION_STEPS,
-            "control_blocks": kata.MPC_CONTROL_COUNT,
+            "socp_target_interval_s": gfold_mpc.SOCP_INTERVAL_TARGET_S,
+            "socp_min_intervals": gfold_mpc.SOCP_MIN_INTERVALS,
+            "socp_max_intervals": gfold_mpc.SOCP_MAX_INTERVALS,
+        },
+        "gimbal_actuator": {
+            "model": "rate-saturated first-order response",
+            "time_constant_s": kata.GIMBAL_ACTUATOR_TIME_CONSTANT_S,
+            "maximum_rate_deg_s": kata.MAX_GIMBAL_RATE_DEG_S,
+            "first_stage_control": "time-averaged thrust direction with actuator-gain compensation",
+            "future_stage_control": "direction-rate approximation; not a full attitude-state optimisation",
         },
         "guidance_configuration": {
+            "architecture": "G-FOLD-inspired fuel-optimal receding-horizon powered descent",
+            "transcription": "fixed-time multiple-shooting SOCP with sequential aerodynamic linearisation",
+            "mass_state": "log mass; z_dot = -||T/m||/(Isp*g0)",
+            "control": "two-axis inertial thrust acceleration",
+            "constraints": [
+                "dry-mass lower bound",
+                "maximum thrust",
+                "4.5-g acceleration cap",
+                "35-degree thrust pointing cone",
+                "rate-limited direction reachability",
+                "above-ground path constraint",
+                "fixed-time terminal position and velocity",
+            ],
+            "success_criteria_include_touchdown_tilt": True,
             "terminal_control_altitude_m": kata.TERMINAL_CONTROL_ALTITUDE,
             "target_touchdown_speed_m_s": kata.TARGET_TOUCHDOWN_SPEED,
-            "maximum_reference_descent_speed_m_s": kata.MAX_REFERENCE_DESCENT_SPEED,
-            "braking_safety_fraction": kata.BRAKING_SAFETY_FRACTION,
-            "terminal_vertical_gain": kata.TERMINAL_VERTICAL_GAIN,
-            "terminal_horizontal_position_coefficient": kata.TERMINAL_HORIZONTAL_POSITION_COEFFICIENT,
-            "terminal_horizontal_velocity_coefficient": kata.TERMINAL_HORIZONTAL_VELOCITY_COEFFICIENT,
-            "terminal_lateral_guidance": "proportional-derivative position/velocity feedback",
-            "terminal_aerodynamic_force_compensation": True,
-            "fuel_burn_cost_weight": kata.FUEL_BURN_COST_WEIGHT,
-            "fuel_reserve_cost_weight": kata.FUEL_RESERVE_COST_WEIGHT,
+            "touchdown_tilt_limit_deg": kata.LANDING_TILT_TOL_DEG,
             "reserve_is_soft_target": True,
+            "emergency_backup": "state-based, vertical-braking-priority feedback; not flight-certified",
         },
         "optimizer_configuration": {
-            "method": "L-BFGS-B",
-            "maxiter": kata.MPC_OPTIMIZER_MAXITER,
-            "ftol": kata.MPC_OPTIMIZER_FTOL,
-            "gtol": kata.MPC_OPTIMIZER_GTOL,
-            "eps": kata.MPC_OPTIMIZER_EPS,
-            "maxls": kata.MPC_OPTIMIZER_MAXLS,
-            "jacobian": "SciPy forward finite differences (jac=None)",
+            "method": "CVXPY disciplined convex SOCP",
+            "solver": "CLARABEL",
+            "successive_convexification_iterations": gfold_mpc.SCVX_ITERATIONS,
+            "aerodynamic_reference_convergence_tolerance_m_s2": gfold_mpc.SCVX_AERO_CONVERGENCE_TOL_M_S2,
+            "initial_reference": "quintic Hermite coast-to-brake seed with iterative plant aerodynamics and log-mass",
+            "objective": "integral thrust-acceleration norm plus small control-smoothing and reserve-shortfall penalties",
+            "fuel_model": "convex log-mass dynamics with thrust-acceleration epigraph",
+            "time_of_flight_search_factors": list(gfold_mpc.TIME_OF_FLIGHT_FACTORS),
         },
         "success_criteria": {
             "absolute_landing_offset_m_less_than": kata.LANDING_X_TOL,
             "absolute_touchdown_vx_m_s_less_than": kata.LANDING_VX_TOL,
             "absolute_touchdown_vy_m_s_less_than": kata.LANDING_VY_TOL,
+            "absolute_touchdown_tilt_deg_less_than": kata.LANDING_TILT_TOL_DEG,
         },
         "scope_note": (
-            "The entry-state distributions above are the narrow variations currently "
-            "hard-coded in the controller; they do not represent a broad rocket entry envelope."
+            "G-FOLD-inspired 2-D simulation only. The aerodynamic model is frozen and "
+            "updated by successive convexification; no original G-FOLD losslessness/global-"
+            "optimality proof is claimed for this additional model. Initial-condition "
+            "variations remain narrow and are not a broad vehicle entry envelope."
         ),
     }
 
@@ -229,40 +423,63 @@ def build_summary(
 ) -> dict[str, Any]:
     completed = [row for row in rows if row["status"] == "completed"]
     errors = [row for row in rows if row["status"] == "simulation_error"]
+    landed_rows = [
+        row for row in completed if int(row.get("landed", 0) or 0) == 1
+    ]
     n = len(completed)
     attempted = len(rows)
     not_attempted = max(0, requested_runs - attempted)
     successes = sum(int(row["success"]) for row in completed)
-    landed = sum(int(row["landed"]) for row in completed)
-    # Operational success counts simulation exceptions as unsuccessful attempts,
-    # while the conditional metric below describes only completed simulations.
+    landed = len(landed_rows)
     operational_ci = wilson_interval(successes, attempted)
     solver_flags = [int(row["optimizer_nonconvergence_flags"]) for row in completed]
     trials_with_flags = sum(value > 0 for value in solver_flags)
-    total_solver_calls = sum(int(row["optimizer_solve_count"]) for row in completed)
-    total_successful_solver_calls = sum(
-        int(row["optimizer_successful_solves"]) for row in completed
-    )
+    total_plan_attempts = sum(int(row["optimizer_solve_count"]) for row in completed)
+    total_successful_plans = sum(int(row["optimizer_successful_solves"]) for row in completed)
+    total_conic_calls = sum(int(row["conic_solver_calls"]) for row in completed)
+    total_conic_optimal = sum(int(row["conic_solver_optimal_calls"]) for row in completed)
+    total_conic_failures = sum(int(row["conic_solver_failure_calls"]) for row in completed)
     total_nfev = sum(int(row["optimizer_total_nfev"]) for row in completed)
     total_nit = sum(int(row["optimizer_total_nit"]) for row in completed)
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
-    total_invalid_candidates = sum(
-        int(row["optimizer_invalid_candidates"]) for row in completed
-    )
+    total_invalid_candidates = sum(int(row["optimizer_invalid_candidates"]) for row in completed)
+    total_recovery_plan_calls = sum(int(row.get("recovery_mpc_plan_calls", 0) or 0) for row in completed)
+    total_recovery_candidates = sum(int(row.get("recovery_mpc_finite_candidates", 0) or 0) for row in completed)
+    total_recovery_invalid = sum(int(row.get("recovery_mpc_invalid_candidates", 0) or 0) for row in completed)
+    emergency_feedback_calls = max(0, total_fallbacks - total_recovery_candidates)
+
     solver_status_counts: dict[str, int] = {}
+    conic_status_counts: dict[str, int] = {}
     for row in completed:
         try:
             run_counts = json.loads(row.get("optimizer_status_counts") or "{}")
         except (TypeError, json.JSONDecodeError):
             run_counts = {}
         for message, count in run_counts.items():
-            solver_status_counts[str(message)] = (
-                solver_status_counts.get(str(message), 0) + int(count)
-            )
+            solver_status_counts[str(message)] = solver_status_counts.get(str(message), 0) + int(count)
+        try:
+            conic_counts = json.loads(row.get("conic_solver_status_counts") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            conic_counts = {}
+        for status, count in conic_counts.items():
+            conic_status_counts[str(status)] = conic_status_counts.get(str(status), 0) + int(count)
 
-    def values(field: str) -> list[float]:
-        return [float(row[field]) for row in completed]
+    def values(
+        field: str, source_rows: list[dict[str, Any]]
+    ) -> list[float]:
+        output: list[float] = []
+        for row in source_rows:
+            value = row.get(field)
+            if value in ("", None):
+                continue
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(numeric):
+                output.append(numeric)
+        return output
 
     ci = wilson_interval(successes, n)
     return {
@@ -298,21 +515,36 @@ def build_summary(
             "not_attempted_trials_excluded_from_both_rates": not_attempted,
         },
         "performance_metrics": {
-            "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m")),
-            "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s")),
-            "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s")),
-            "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg")),
-            "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg")),
-            "flight_time_s": metric_summary(values("flight_time_s")),
+            "landing_metric_sample_count": landed,
+            "absolute_landing_offset_m": metric_summary(values("absolute_landing_offset_m", landed_rows)),
+            "absolute_touchdown_vx_m_s": metric_summary(values("absolute_touchdown_vx_m_s", landed_rows)),
+            "absolute_touchdown_vy_m_s": metric_summary(values("absolute_touchdown_vy_m_s", landed_rows)),
+            "landing_tilt_deg": metric_summary(values("landing_tilt_deg", landed_rows)),
+            "fuel_consumed_kg": metric_summary(values("fuel_consumed_kg", completed)),
+            "fuel_remaining_kg": metric_summary(values("fuel_remaining_kg", completed)),
+            "flight_time_s": metric_summary(values("flight_time_s", completed)),
+        },
+        "terminal_state_metrics": {
+            "terminal_state_sample_count": n,
+            "absolute_terminal_offset_m": metric_summary(values("terminal_offset_m", completed)),
+            "terminal_vx_m_s": metric_summary(values("terminal_vx_m_s", completed)),
+            "terminal_vy_m_s": metric_summary(values("terminal_vy_m_s", completed)),
+            "terminal_altitude_m": metric_summary(values("final_altitude_m", completed)),
+            "terminal_tilt_deg": metric_summary(values("terminal_tilt_deg", completed)),
         },
         "optimizer_diagnostics": {
-            "total_solver_calls": int(total_solver_calls),
-            "successful_solver_calls": int(total_successful_solver_calls),
-            "solver_calls_with_success_false": int(sum(solver_flags)),
-            "solver_success_rate_percent": (
-                100.0 * total_successful_solver_calls / total_solver_calls
-                if total_solver_calls else None
+            "total_guidance_plan_attempts": int(total_plan_attempts),
+            "successful_guidance_plans": int(total_successful_plans),
+            "guidance_plan_success_rate_percent": (
+                100.0 * total_successful_plans / total_plan_attempts if total_plan_attempts else None
             ),
+            "total_conic_solver_calls": int(total_conic_calls),
+            "optimal_conic_solver_calls": int(total_conic_optimal),
+            "failed_conic_solver_calls": int(total_conic_failures),
+            "conic_solver_optimal_rate_percent": (
+                100.0 * total_conic_optimal / total_conic_calls if total_conic_calls else None
+            ),
+            "conic_solver_status_counts": dict(sorted(conic_status_counts.items())),
             "total_nonconvergence_flags": int(sum(solver_flags)),
             "mean_flags_per_completed_trial": float(np.mean(solver_flags)) if solver_flags else None,
             "trials_with_one_or_more_flags": int(trials_with_flags),
@@ -322,19 +554,30 @@ def build_summary(
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
+            "recovery_mpc_plan_calls": int(total_recovery_plan_calls),
+            "recovery_mpc_finite_candidates": int(total_recovery_candidates),
+            "recovery_mpc_invalid_candidates": int(total_recovery_invalid),
+            "emergency_feedback_calls": int(emergency_feedback_calls),
             "finite_candidate_rate_percent": (
-                100.0 * total_finite_candidates / total_solver_calls
-                if total_solver_calls else None
+                100.0 * total_finite_candidates / total_plan_attempts if total_plan_attempts else None
             ),
             "fallback_rate_percent": (
-                100.0 * total_fallbacks / total_solver_calls
-                if total_solver_calls else None
+                100.0 * total_fallbacks / total_plan_attempts if total_plan_attempts else None
             ),
             "termination_message_counts": dict(sorted(solver_status_counts.items())),
+            "solver_backend": "CLARABEL via CVXPY",
             "note": (
-                "Solver success, valid candidate availability, fallback use, and mission outcome "
-                "are distinct. A valid candidate may be applied after an unsuccessful termination; "
-                "a malformed/non-finite candidate or invalid-objective sentinel triggers fallback."
+                "Guidance-plan attempts and individual CLARABEL conic solves are reported separately. "
+                "Only actual y=0 ground-crossing events contribute touchdown metrics; non-landed cases "
+                "are reported under terminal_state_metrics. A plan is successful only after terminal, "
+                "physical-thrust, log-mass, path, slew, aerodynamic-reference and actuator-gain checks. "
+                "Failed conic statuses are counted individually. After the first SOCP rejection, the independent "
+                "nonlinear receding-horizon recovery MPC is used for subsequent guidance updates. The "
+                "fallback_calls field counts every update not served by a newly accepted SOCP plan; "
+                "recovery attempts, accepted recovery candidates, and invalid recovery candidates are "
+                "reported separately. Emergency state-feedback guidance is used only when recovery MPC "
+                "cannot provide a finite bounded candidate. Operational landing success describes the "
+                "complete hybrid controller, not the SOCP layer alone."
             ),
         },
         "simulation_errors": [
@@ -348,11 +591,137 @@ def build_summary(
         ],
         "interpretation_warning": (
             "The primary operational success rate uses all attempted trials; simulation errors "
-            "count as unsuccessful operational outcomes. A separate conditional success rate is "
-            "reported for completed simulations only. Trials not attempted after interruption are "
-            "excluded from both denominators. These are simulation results, not flight validation."
+            "count as unsuccessful operational outcomes. Touchdown metrics include only actual ground "
+            "crossings, while terminal-state metrics include every completed simulation. Trials not "
+            "attempted after interruption are excluded from both reliability denominators. These are "
+            "simulation results, not flight validation."
         ),
     }
+
+
+def checkpoint_signature(
+    metadata: dict[str, Any],
+    trial_numbers: list[int],
+    save_trajectories: bool,
+    trajectory_dir: Path | None,
+    csv_path: Path,
+    summary_path: Path,
+    average_figure_path: Path,
+    save_histograms: bool,
+    histogram_path: Path,
+) -> dict[str, Any]:
+    """Fields that must match exactly before a Monte Carlo checkpoint can resume."""
+    return {
+        "experiment": metadata,
+        "trial_indices": list(trial_numbers),
+        "save_trajectories": bool(save_trajectories),
+        "trajectory_dir": str(trajectory_dir) if trajectory_dir is not None else None,
+        "output_paths": {
+            "csv": str(csv_path),
+            "summary": str(summary_path),
+            "average_figure": str(average_figure_path),
+            "histograms_enabled": bool(save_histograms),
+            "histogram_figure": str(histogram_path),
+        },
+    }
+
+
+def write_checkpoint(
+    checkpoint_path: Path,
+    signature: dict[str, Any],
+    elapsed_wall_time_s: float,
+    completed_trial_indices: set[int] | list[int] | tuple[int, ...] = (),
+) -> None:
+    """Atomically persist experiment identity, completed rows and elapsed time."""
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "signature": signature,
+        "elapsed_wall_time_s": max(0.0, float(elapsed_wall_time_s)),
+        "completed_trial_indices": sorted(int(index) for index in completed_trial_indices),
+    }
+    temporary_path = checkpoint_path.with_name(checkpoint_path.name + ".tmp")
+    temporary_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary_path.replace(checkpoint_path)
+
+
+def load_resume_checkpoint(
+    csv_path: Path,
+    checkpoint_path: Path,
+    signature: dict[str, Any],
+    trial_numbers: list[int],
+    base_seed: int,
+) -> tuple[list[dict[str, Any]], set[int], float]:
+    """Load and strictly validate an interrupted run before appending more trials."""
+    payload: dict[str, Any] | None = None
+    if checkpoint_path.exists():
+        try:
+            payload = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"Cannot read Monte Carlo checkpoint {checkpoint_path}: {exc}"
+            ) from exc
+        if not isinstance(payload, dict) or payload.get("signature") != signature:
+            raise ValueError(
+                "Checkpoint settings do not match this run. Refusing to mix source "
+                "revisions, repository contents, random seeds, solver settings, or trial-index sets."
+            )
+    elif csv_path.exists():
+        raise ValueError(
+            f"Existing CSV {csv_path} has no matching checkpoint. "
+            "Do not resume an unverified results file."
+        )
+
+    elapsed = float(payload.get("elapsed_wall_time_s", 0.0)) if payload else 0.0
+    checkpoint_trials = set(
+        int(index) for index in (payload.get("completed_trial_indices", []) if payload else [])
+    )
+    if not csv_path.exists():
+        if checkpoint_trials:
+            raise ValueError(
+                "Checkpoint says completed trials exist, but the CSV is missing. "
+                "Refusing to restart and lose recorded results."
+            )
+        return [], set(), elapsed
+
+    rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    expected_trials = set(trial_numbers)
+    with csv_path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames != CSV_FIELDS:
+            raise ValueError("Existing Monte Carlo CSV has an unexpected column schema.")
+        for row in reader:
+            try:
+                trial = int(row["trial"])
+                seed = int(row["trial_seed"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Existing Monte Carlo CSV contains an invalid trial identifier."
+                ) from exc
+            if trial not in expected_trials:
+                raise ValueError(f"Checkpoint CSV contains unexpected trial index {trial}.")
+            if trial in seen:
+                raise ValueError(f"Checkpoint CSV contains duplicate trial index {trial}.")
+            if seed != trial_seed_for(base_seed, trial - 1):
+                raise ValueError(
+                    f"Trial {trial} has a seed inconsistent with base seed {base_seed}."
+                )
+            if row.get("status") not in {"completed", "simulation_error"}:
+                raise ValueError(f"Trial {trial} has an unknown status {row.get('status')!r}.")
+            seen.add(trial)
+            rows.append(row)
+
+    # Recover a CSV row flushed just before a process stopped ahead of the
+    # atomic sidecar update. Never discard a row claimed by the checkpoint.
+    if not checkpoint_trials.issubset(seen):
+        missing = sorted(checkpoint_trials - seen)
+        raise ValueError(f"Checkpoint CSV is missing previously completed trials: {missing}")
+    order = {trial: index for index, trial in enumerate(trial_numbers)}
+    rows.sort(key=lambda row: order[int(row["trial"])])
+    return rows, seen, elapsed
 
 
 def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
@@ -365,14 +734,17 @@ def save_histograms(rows: list[dict[str, Any]], output_path: Path) -> None:
             "python -m pip install matplotlib"
         ) from exc
 
-    completed = [row for row in rows if row["status"] == "completed"]
-    if not completed:
-        print("No completed trials; histograms were not generated.")
+    landed_rows = [
+        row for row in rows
+        if row.get("status") == "completed" and int(row.get("landed", 0) or 0) == 1
+    ]
+    if not landed_rows:
+        print("No actual ground-contact events; touchdown histograms were not generated.")
         return
 
-    offsets = [float(row["absolute_landing_offset_m"]) for row in completed]
-    vxs = [float(row["absolute_touchdown_vx_m_s"]) for row in completed]
-    vys = [float(row["absolute_touchdown_vy_m_s"]) for row in completed]
+    offsets = [float(row["absolute_landing_offset_m"]) for row in landed_rows]
+    vxs = [float(row["absolute_touchdown_vx_m_s"]) for row in landed_rows]
+    vys = [float(row["absolute_touchdown_vy_m_s"]) for row in landed_rows]
 
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
     axes[0].hist(offsets, bins=25)
@@ -435,9 +807,10 @@ def save_average_trajectory_plot(
     progress = np.linspace(0.0, 1.0, 301)
     resampled_paths = []
     for path in valid_paths:
-        # The simulator records the exact initial state and the interpolated
-        # ground-contact state. The final integration interval can be shorter,
-        # so normalized progress is used for ensemble alignment.
+        # The endpoint is an interpolated ground-contact state for landed
+        # trials, but is the last simulated state for time-limited failures.
+        # Normalized progress aligns differing durations without relabelling
+        # those terminal states as touchdown locations.
         individual_progress = np.linspace(0.0, 1.0, path.shape[0])
         resampled = np.column_stack([
             np.interp(progress, individual_progress, path[:, column])
@@ -464,6 +837,7 @@ def save_average_trajectory_plot(
     success_data = summary["mission_success"]
     optimizer_data = summary["optimizer_diagnostics"]
     performance = summary["performance_metrics"]
+    terminal_metrics = summary["terminal_state_metrics"]
     interval = success_data["wilson_95_percent_confidence_interval_percent"]
     interval_text = (
         f"{interval[0]:.2f}%–{interval[1]:.2f}%"
@@ -472,6 +846,10 @@ def save_average_trajectory_plot(
 
     def metric_line(label: str, key: str, unit: str) -> str:
         value = performance[key]["mean"]
+        return f"{label}: {'n/a' if value is None else f'{value:.3f}'} {unit}".rstrip()
+
+    def terminal_metric_line(label: str, key: str, unit: str) -> str:
+        value = terminal_metrics[key]["mean"]
         return f"{label}: {'n/a' if value is None else f'{value:.3f}'} {unit}".rstrip()
 
     fig, axes = plt.subplots(3, 2, figsize=(15, 15))
@@ -494,10 +872,11 @@ def save_average_trajectory_plot(
     )
     ax.plot(mean_x, mean_altitude, linewidth=2.2, label="Ensemble mean path")
     ax.scatter([0.0], [0.0], marker="x", s=90, linewidths=2, label="Landing pad")
-    landing_offsets = [
-        float(row["landing_x_m"])
-        for row in rows if row.get("status") == "completed"
+    landing_rows = [
+        row for row in rows
+        if row.get("status") == "completed" and int(row.get("landed", 0) or 0) == 1
     ]
+    landing_offsets = [float(row["landing_x_m"]) for row in landing_rows]
     if landing_offsets:
         ax.scatter(
             landing_offsets,
@@ -573,7 +952,8 @@ def save_average_trajectory_plot(
     ax = axes[2, 1]
     ax.axis("off")
     text_lines = [
-        f"Completed trials: {success_data['completed_trials_denominator']}",
+        f"Completed simulations: {summary['execution']['completed_trials']}",
+        f"Actual touchdowns: {performance.get('landing_metric_sample_count', len(landing_rows))}",
         f"Successful landings: {success_data['successful_trials']}",
         f"Mission success: {success_data['probability_percent']:.2f}%"
         if success_data["probability_percent"] is not None else "Mission success: n/a",
@@ -586,13 +966,22 @@ def save_average_trajectory_plot(
         metric_line("Mean fuel remaining", "fuel_remaining_kg", "kg"),
         metric_line("Mean flight duration", "flight_time_s", "s"),
         "",
-        f"Solver non-convergence flags: {optimizer_data['total_nonconvergence_flags']}",
-        f"Finite candidate calls: {optimizer_data.get('finite_candidate_calls', 0)}",
-        f"Fallback command calls: {optimizer_data.get('fallback_calls', 0)}",
-        f"Trials with solver flags: {optimizer_data['trials_with_one_or_more_flags']}",
-        f"Mean flags per trial: {optimizer_data['mean_flags_per_completed_trial']:.2f}"
-        if optimizer_data["mean_flags_per_completed_trial"] is not None
-        else "Mean flags per trial: n/a",
+        "Terminal state (all completed simulations)",
+        terminal_metric_line("Mean |terminal offset|", "absolute_terminal_offset_m", "m"),
+        terminal_metric_line("Mean terminal vx", "terminal_vx_m_s", "m/s"),
+        terminal_metric_line("Mean terminal vy", "terminal_vy_m_s", "m/s"),
+        terminal_metric_line("Mean terminal altitude", "terminal_altitude_m", "m"),
+        terminal_metric_line("Mean terminal tilt", "terminal_tilt_deg", "deg"),
+        "",
+        f"Guidance-plan success: {optimizer_data['successful_guidance_plans']}/{optimizer_data['total_guidance_plan_attempts']}",
+        f"Plan success rate: {'n/a' if optimizer_data['guidance_plan_success_rate_percent'] is None else f'{optimizer_data['guidance_plan_success_rate_percent']:.2f}%'}",
+        f"Conic optimal calls: {optimizer_data['optimal_conic_solver_calls']}/{optimizer_data['total_conic_solver_calls']}",
+        f"Conic failures: {optimizer_data['failed_conic_solver_calls']}",
+        f"Non-SOCP fallback updates: {optimizer_data['fallback_calls']}",
+        f"Recovery MPC accepted candidates: {optimizer_data.get('recovery_mpc_finite_candidates', 0)}",
+        f"Emergency feedback calls: {optimizer_data.get('emergency_feedback_calls', optimizer_data['fallback_calls'])}",
+        f"Plan status counts: {optimizer_data['termination_message_counts']}",
+        f"Conic status counts: {optimizer_data['conic_solver_status_counts']}",
         "",
         f"Mean final altitude: {np.mean([float(r['final_altitude_m']) for r in rows if r.get('status') == 'completed']):.3f} m"
         if any(r.get("status") == "completed" for r in rows)
@@ -622,11 +1011,10 @@ def save_average_trajectory_plot(
 def run_experiment(args: argparse.Namespace) -> int:
     csv_path = Path(args.csv)
     summary_path = Path(args.summary)
+    checkpoint_path = Path(str(summary_path) + ".checkpoint.json")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.parent.mkdir(parents=True, exist_ok=True)
 
-    rows: list[dict[str, Any]] = []
-    trajectories: list[np.ndarray] = []
     trajectory_dir = Path(args.trajectory_dir) if args.save_trajectories else None
     if trajectory_dir is not None:
         trajectory_dir.mkdir(parents=True, exist_ok=True)
@@ -636,11 +1024,99 @@ def run_experiment(args: argparse.Namespace) -> int:
         else list(range(1, args.runs + 1))
     )
     requested_trials = len(trial_numbers)
-    start = time.perf_counter()
+    current_metadata = experiment_metadata(args.seed, requested_trials)
+    qualification_manifest: dict[str, Any] | None = None
+    qualification_manifest_path = Path(args.qualification_manifest)
+    if requested_trials >= 500:
+        try:
+            qualification_manifest = load_qualification_manifest(
+                qualification_manifest_path,
+                current_metadata["source_fingerprint"],
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        qualification_bytes = qualification_manifest_path.read_bytes()
+        current_metadata["qualification_manifest"] = {
+            "path": str(qualification_manifest_path),
+            "sha256": hashlib.sha256(qualification_bytes).hexdigest(),
+            "qualified_source_revision": qualification_manifest.get("source_revision"),
+            "qualification_workflow_run_id": qualification_manifest.get("workflow", {}).get("run_id"),
+        }
+    signature = checkpoint_signature(
+        current_metadata,
+        trial_numbers,
+        args.save_trajectories,
+        trajectory_dir,
+        csv_path,
+        summary_path,
+        Path(args.average_figure),
+        args.plot,
+        Path(args.figure),
+    )
+
+    if args.resume:
+        try:
+            rows, existing_trials, elapsed_before_resume = load_resume_checkpoint(
+                csv_path, checkpoint_path, signature, trial_numbers, args.seed
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        pending_trials = [trial for trial in trial_numbers if trial not in existing_trials]
+        # Reconcile a flushed CSV row if an interruption occurred before the
+        # previous process could update the sidecar checkpoint.
+        write_checkpoint(checkpoint_path, signature, elapsed_before_resume, existing_trials)
+    else:
+        if (
+            (csv_path.exists() or checkpoint_path.exists() or summary_path.exists())
+            and not args.overwrite
+        ):
+            raise SystemExit(
+                f"Experiment output already exists for {csv_path}. Use --resume to continue "
+                "the same checked experiment, or --overwrite to deliberately replace it."
+            )
+        rows = []
+        existing_trials = set()
+        elapsed_before_resume = 0.0
+        pending_trials = list(trial_numbers)
+        write_checkpoint(checkpoint_path, signature, 0.0, existing_trials)
+        if trajectory_dir is not None:
+            for old_trajectory in trajectory_dir.glob("trial_*.npz"):
+                old_trajectory.unlink()
+
+    trials_loaded_from_checkpoint = len(existing_trials)
+    rows_by_trial = {int(row["trial"]): row for row in rows}
+    trajectories: list[np.ndarray] = []
+    if trajectory_dir is not None and args.resume:
+        for trial in trial_numbers:
+            existing_row = rows_by_trial.get(trial)
+            trajectory_path = trajectory_dir / f"trial_{trial:04d}.npz"
+            if (
+                existing_row is not None
+                and existing_row.get("status") == "completed"
+            ):
+                if not trajectory_path.exists():
+                    raise SystemExit(
+                        f"Saved trajectory for completed trial {trial} is missing. "
+                        "Refusing to resume with an incomplete trajectory archive."
+                    )
+                try:
+                    with np.load(trajectory_path) as data:
+                        state_history = np.asarray(data["state"], dtype=float)
+                    if state_history.ndim != 2 or state_history.shape[1] < 6:
+                        raise ValueError("trajectory has an unexpected shape")
+                    trajectories.append(state_history)
+                except (OSError, KeyError, ValueError) as exc:
+                    raise SystemExit(
+                        f"Cannot load saved trajectory for trial {trial}: {exc}"
+                    ) from exc
+
+    run_start = time.perf_counter()
     interrupted = False
 
     print("KATA-MPC Monte Carlo validation")
     print(f"Trials requested: {requested_trials}; base seed: {args.seed}")
+    print(f"Completed checkpoint rows: {len(existing_trials)}; remaining trials: {len(pending_trials)}")
+    print(f"Resume mode: {'yes' if args.resume else 'no'}")
     print("Entry state: x=4000±50 m, y=25000±50 m, vx=-140±2 m/s, vy=-90±2 m/s")
     print(
         f"Disturbances: wind std={kata.WIND_STD:g} m/s, "
@@ -649,17 +1125,21 @@ def run_experiment(args: argparse.Namespace) -> int:
     )
     print(
         f"Success limits: |x|<{kata.LANDING_X_TOL:g} m, "
-        f"|vx|<{kata.LANDING_VX_TOL:g} m/s, |vy|<{kata.LANDING_VY_TOL:g} m/s"
+        f"|vx|<{kata.LANDING_VX_TOL:g} m/s, |vy|<{kata.LANDING_VY_TOL:g} m/s, "
+        f"tilt<{kata.LANDING_TILT_TOL_DEG:g} deg"
     )
     print("Using run_single_simulation() from the existing controller module.\n")
 
-    # Flush after every completed trial so partial experiments remain usable.
-    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+    append_mode = bool(args.resume and csv_path.exists())
+    with csv_path.open(
+        "a" if append_mode else "w", newline="", encoding="utf-8"
+    ) as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
-        writer.writeheader()
-        handle.flush()
+        if not append_mode:
+            writer.writeheader()
+            handle.flush()
         try:
-            for trial in trial_numbers:
+            for trial in pending_trials:
                 seed = trial_seed_for(args.seed, trial - 1)
                 rng = np.random.default_rng(seed)
                 trial_start = time.perf_counter()
@@ -684,11 +1164,22 @@ def run_experiment(args: argparse.Namespace) -> int:
                         "SUCCESS" if result.success else
                         "LANDED - OUTSIDE LIMITS" if result.landed else "NO TOUCHDOWN"
                     )
+                    if result.landed:
+                        outcome_metrics = (
+                            f"touchdown x={result.landing_x:8.3f} m  "
+                            f"Vx={result.landing_vx:7.3f} m/s  "
+                            f"Vy={result.landing_vy:7.3f} m/s"
+                        )
+                    else:
+                        outcome_metrics = (
+                            f"terminal x={result.landing_x:8.3f} m  "
+                            f"h={result.final_altitude:7.2f} m  "
+                            f"Vx={result.landing_vx:7.3f} m/s  "
+                            f"Vy={result.landing_vy:7.3f} m/s"
+                        )
                     print(
                         f"Trial {trial:>4}/{args.runs}: {outcome:<26} "
-                        f"offset={abs(result.landing_x):8.3f} m  "
-                        f"|Vx|={abs(result.landing_vx):7.3f} m/s  "
-                        f"|Vy|={abs(result.landing_vy):7.3f} m/s  "
+                        f"{outcome_metrics}  "
                         f"solver flags={result.optimizer_failures:3d}  "
                         f"({time.perf_counter() - trial_start:.1f} s)"
                     )
@@ -703,16 +1194,42 @@ def run_experiment(args: argparse.Namespace) -> int:
                     )
 
                 rows.append(row)
+                rows_by_trial[trial] = row
+                existing_trials.add(trial)
                 writer.writerow(row)
                 handle.flush()
+                cumulative_elapsed = elapsed_before_resume + (
+                    time.perf_counter() - run_start
+                )
+                write_checkpoint(
+                    checkpoint_path, signature, cumulative_elapsed, existing_trials
+                )
         except KeyboardInterrupt:
             interrupted = True
-            print("\nInterrupted; completed trial rows have been retained.", file=sys.stderr)
+            print("\nInterrupted; completed trial rows and checkpoint have been retained.", file=sys.stderr)
 
-    elapsed = time.perf_counter() - start
+    elapsed = elapsed_before_resume + (time.perf_counter() - run_start)
+    write_checkpoint(checkpoint_path, signature, elapsed, existing_trials)
     summary = build_summary(rows, args.seed, requested_trials, elapsed)
     summary["execution"]["interrupted"] = interrupted
+    summary["execution"]["resumed"] = bool(args.resume)
+    summary["execution"]["trials_loaded_from_checkpoint"] = trials_loaded_from_checkpoint
     summary["execution"]["trial_indices"] = trial_numbers
+    summary["checkpoint"] = {
+        "file": str(checkpoint_path),
+        "validated_source_revision": current_metadata.get("source_revision"),
+        "resume_requires_exact_configuration_match": True,
+    }
+    summary["qualification"] = (
+        {
+            "status": "GO",
+            "manifest_file": str(qualification_manifest_path),
+            "code_fingerprint": current_metadata["source_fingerprint"],
+            "workflow": qualification_manifest.get("workflow", {}),
+        }
+        if qualification_manifest is not None else
+        {"status": "NOT_REQUIRED_FOR_SCREENING_RUN"}
+    )
     summary["trajectory_logging"] = {
         "enabled": trajectory_dir is not None,
         "directory": str(trajectory_dir) if trajectory_dir is not None else None,
@@ -737,9 +1254,12 @@ def run_experiment(args: argparse.Namespace) -> int:
             "error": f"{type(exc).__name__}: {exc}",
         }
         print(f"Could not generate average trajectory plot: {exc}", file=sys.stderr)
-    with summary_path.open("w", encoding="utf-8") as handle:
-        json.dump(summary, handle, indent=2, allow_nan=False)
-        handle.write("\n")
+    summary_tmp = summary_path.with_name(summary_path.name + ".tmp")
+    summary_tmp.write_text(
+        json.dumps(summary, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    summary_tmp.replace(summary_path)
 
     print("\n" + "=" * 66)
     print("KATA-MPC MONTE CARLO SUMMARY")
@@ -750,9 +1270,10 @@ def run_experiment(args: argparse.Namespace) -> int:
     else:
         low, high = success["wilson_95_percent_confidence_interval_percent"]
         print(
-            f"Mission success probability: {success['probability_percent']:.2f}% "
-            f"(95% Wilson CI: {low:.2f}%–{high:.2f}%; "
-            f"n={success['completed_trials_denominator']})"
+            f"Operational mission success: {success['successful_trials']}/"
+            f"{success['attempted_trials_denominator']} "
+            f"({success['probability_percent']:.2f}%; "
+            f"95% Wilson CI: {low:.2f}%–{high:.2f}%)"
         )
     print(f"Completed trials: {summary['execution']['completed_trials']}")
     print(f"Simulation errors: {summary['execution']['simulation_errors']}")
@@ -764,14 +1285,30 @@ def run_experiment(args: argparse.Namespace) -> int:
     print("Solver termination messages:")
     for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
         print(f"  {count:>6}  {message}")
+    plan_rate = summary["optimizer_diagnostics"]["guidance_plan_success_rate_percent"]
+    conic_rate = summary["optimizer_diagnostics"]["conic_solver_optimal_rate_percent"]
     print(
-        "Solver success rate: "
-        f"{summary['optimizer_diagnostics']['solver_success_rate_percent']:.2f}%"
-        if summary["optimizer_diagnostics"]["solver_success_rate_percent"] is not None
-        else "Solver success rate: n/a"
+        "Guidance-plan success rate: "
+        f"{plan_rate:.2f}%" if plan_rate is not None
+        else "Guidance-plan success rate: n/a"
     )
+    print(
+        "Conic optimal-call rate: "
+        f"{conic_rate:.2f}%" if conic_rate is not None
+        else "Conic optimal-call rate: n/a"
+    )
+    print("Guidance-plan status counts:")
+    for message, count in summary["optimizer_diagnostics"]["termination_message_counts"].items():
+        print(f"  {count:>6}  {message}")
+    print("Conic solver status counts:")
+    for status, count in summary["optimizer_diagnostics"]["conic_solver_status_counts"].items():
+        print(f"  {count:>6}  {status}")
+    print(f"Non-SOCP fallback updates: {summary['optimizer_diagnostics']['fallback_calls']}")
+    print(f"Recovery MPC accepted candidates: {summary['optimizer_diagnostics']['recovery_mpc_finite_candidates']}")
+    print(f"Emergency feedback calls: {summary['optimizer_diagnostics']['emergency_feedback_calls']}")
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
+    print(f"Checkpoint: {checkpoint_path.resolve()}")
     if summary.get("average_trajectory_plot", {}).get("error"):
         print(f"Average trajectory plot error: {summary['average_trajectory_plot']['error']}")
     else:
@@ -789,7 +1326,22 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run Monte Carlo trials using KATA_Base_Framework_MPC.py."
     )
-    parser.add_argument("--runs", type=int, default=100, help="Number of trials (default: 100).")
+    parser.add_argument("--runs", type=int, default=100, help="Number of trials (use --runs 500 for the qualified study).")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume an existing run only when the checkpoint, source revision, seed, settings and trial indices match exactly.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Start a fresh run and overwrite the selected CSV/checkpoint outputs.",
+    )
+    parser.add_argument(
+        "--qualification-manifest",
+        default=QUALIFICATION_MANIFEST_DEFAULT,
+        help="Machine-generated GO manifest required for experiments with 500 or more trials.",
+    )
     parser.add_argument("--seed", type=int, default=20261206, help="Base random seed.")
     parser.add_argument("--csv", default="results/kata_mpc_monte_carlo.csv", help="Per-trial CSV path.")
     parser.add_argument("--summary", default="results/kata_mpc_monte_carlo_summary.json", help="Summary JSON path.")
@@ -813,6 +1365,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    if args.resume and args.overwrite:
+        parser.error("--resume and --overwrite cannot be used together")
     if args.trial_indices:
         try:
             trial_indices = [int(item.strip()) for item in args.trial_indices.split(",")]

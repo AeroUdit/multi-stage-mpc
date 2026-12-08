@@ -1,0 +1,75 @@
+name: KATA-MPC 50-trial landing study
+
+on:
+  push:
+    branches:
+      - gfold-inspired-guidance
+    paths:
+      - ".github/workflows/kata-50-trial-study.yml"
+      - "KATA_Base_Framework_MPC.py"
+      - "gfold_mpc.py"
+      - "run_kata_monte_carlo.py"
+      - "requirements.txt"
+      - "tests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kata-mpc-50-trial-study-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  study:
+    name: Run 50 seeded landing trials
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      MPLBACKEND: Agg
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate controller and reporting code
+        run: |
+          python -m compileall -q KATA_Base_Framework_MPC.py gfold_mpc.py run_kata_monte_carlo.py
+          python -m unittest discover -s tests -v
+
+      - name: Run the 50-trial Monte Carlo study
+        run: |
+          python run_kata_monte_carlo.py \
+            --runs 50 \
+            --seed 20261206 \
+            --csv results/kata_mpc_50_trials.csv \
+            --summary results/kata_mpc_50_trials_summary.json \
+            --average-figure results/kata_mpc_50_average_trajectory.png \
+            --save-trajectories \
+            --trajectory-dir results/kata_mpc_50_trajectories
+
+      - name: Upload complete 50-trial dataset
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kata-mpc-50-trial-study-${{ github.sha }}
+          path: |
+            results/kata_mpc_50_trials.csv
+            results/kata_mpc_50_trials_summary.json
+            results/kata_mpc_50_trials_summary.json.checkpoint.json
+            results/kata_mpc_50_average_trajectory.png
+            results/kata_mpc_50_trajectories/
+          if-no-files-found: warn
+          retention-days: 90

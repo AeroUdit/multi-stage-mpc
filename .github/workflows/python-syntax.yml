@@ -1,6 +1,7 @@
 name: Python validation
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -19,7 +20,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Compile controller and Monte Carlo runner
-        run: python -m py_compile KATA_Base_Framework_MPC.py run_kata_monte_carlo.py
+        run: python -m py_compile KATA_Base_Framework_MPC.py gfold_mpc.py run_kata_monte_carlo.py
+      - name: Run G-FOLD-inspired guidance regression tests
+        run: python -m unittest discover -s tests -v
       - name: Smoke-test MPC termination diagnostics
         run: |
           python - <<'PY'
@@ -50,7 +53,7 @@ jobs:
           assert all(a <= b + 1e-9 for a, b in zip(descent_speeds, descent_speeds[1:]))
           assert max(descent_speeds) <= kata.MAX_REFERENCE_DESCENT_SPEED
           assert kata.MAX_REFERENCE_DESCENT_SPEED == 45.0
-          assert kata.TERMINAL_CONTROL_ALTITUDE == 1000.0
+          assert kata.TERMINAL_CONTROL_ALTITUDE == 100.0
           assert kata.TERMINAL_VERTICAL_GAIN >= 3.0
           assert kata.terminal_lateral_acceleration(10.0, 0.0) < 0.0
           assert kata.terminal_lateral_acceleration(0.0, 1.0) < 0.0
@@ -160,8 +163,12 @@ jobs:
               "optimizer_successful_solves": 0, "optimizer_total_nfev": 0,
               "optimizer_total_nit": 0, "optimizer_finite_candidates": 0,
               "optimizer_fallback_count": 0, "optimizer_invalid_candidates": 0,
+              "conic_solver_calls": 4, "conic_solver_optimal_calls": 3,
+              "conic_solver_failure_calls": 1,
+              "conic_solver_status_counts": '{"optimal": 3, "max_iter": 1}',
               "optimizer_status_counts": "{}", "absolute_landing_offset_m": 0.1,
               "absolute_touchdown_vx_m_s": 0.1, "absolute_touchdown_vy_m_s": 1.0,
+              "landing_tilt_deg": 1.0,
               "fuel_consumed_kg": 100.0, "fuel_remaining_kg": 23900.0,
               "flight_time_s": 100.0,
           }
@@ -175,7 +182,14 @@ jobs:
           assert mission["conditional_on_completed_denominator"] == 1
           assert mission["not_attempted_trials_excluded_from_both_rates"] == 1
           assert summary["execution"]["simulation_errors"] == 1
-          print("Operational/conditional success-rate denominator tests passed.")
+          solver = summary["optimizer_diagnostics"]
+          assert solver["total_conic_solver_calls"] == 4
+          assert solver["optimal_conic_solver_calls"] == 3
+          assert solver["failed_conic_solver_calls"] == 1
+          assert solver["conic_solver_optimal_rate_percent"] == 75.0
+          assert solver["conic_solver_status_counts"] == {"max_iter": 1, "optimal": 3}
+          assert solver["total_guidance_plan_attempts"] == 0
+          print("Operational/conditional and conic solver diagnostic tests passed.")
           PY
       - name: Smoke-test ensemble average plot
         run: |
@@ -198,24 +212,44 @@ jobs:
               {"status": "completed", "flight_time_s": 202.0, "landing_x_m": -0.1, "final_altitude_m": 0.0},
           ]
           summary = {
+              "execution": {"completed_trials": 2},
               "mission_success": {
-                  "completed_trials_denominator": 2,
+                  "attempted_trials_denominator": 2,
+                  "conditional_on_completed_denominator": 2,
                   "successful_trials": 2,
                   "probability_percent": 100.0,
                   "wilson_95_percent_confidence_interval_percent": [34.2, 100.0],
               },
               "optimizer_diagnostics": {
-                  "total_nonconvergence_flags": 2,
-                  "trials_with_one_or_more_flags": 2,
-                  "mean_flags_per_completed_trial": 1.0,
+                  "total_guidance_plan_attempts": 4,
+                  "successful_guidance_plans": 4,
+                  "guidance_plan_success_rate_percent": 100.0,
+                  "total_conic_solver_calls": 8,
+                  "optimal_conic_solver_calls": 8,
+                  "failed_conic_solver_calls": 0,
+                  "conic_solver_status_counts": {"optimal": 8},
+                  "fallback_calls": 0,
+                  "termination_message_counts": {"optimal": 4},
+                  "total_nonconvergence_flags": 0,
+                  "trials_with_one_or_more_flags": 0,
+                  "mean_flags_per_completed_trial": 0.0,
               },
               "performance_metrics": {
+                  "landing_metric_sample_count": 2,
                   "absolute_landing_offset_m": {"mean": 0.1},
                   "absolute_touchdown_vx_m_s": {"mean": 0.1},
                   "absolute_touchdown_vy_m_s": {"mean": 1.8},
                   "fuel_consumed_kg": {"mean": 22000.0},
                   "fuel_remaining_kg": {"mean": 2000.0},
                   "flight_time_s": {"mean": 201.0},
+              },
+              "terminal_state_metrics": {
+                  "terminal_state_sample_count": 2,
+                  "absolute_terminal_offset_m": {"mean": 0.1},
+                  "terminal_vx_m_s": {"mean": 0.1},
+                  "terminal_vy_m_s": {"mean": -1.8},
+                  "terminal_altitude_m": {"mean": 0.0},
+                  "terminal_tilt_deg": {"mean": 0.0},
               },
           }
           output = Path("/tmp/kata_average_trajectory_smoke.png")
