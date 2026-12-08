@@ -914,58 +914,21 @@ class GfoldInspiredMPC:
             message = f"SOCP-rejected: {type(exc).__name__}: {str(exc)[:120]}"
             self.status_counts[message] = self.status_counts.get(message, 0) + 1
 
-            # Do not let one infeasible SOCP solve hand control to a purely
-            # reactive law for the remainder of a multi-minute descent. Use the
-            # repository's independent nonlinear MPC as a second planner. This
-            # keeps the architecture receding-horizon and state-feedback based,
-            # while retaining separate telemetry for SOCP rejection and
-            # recovery-MPC candidate generation.
+            # Latch hybrid recovery for the rest of powered descent. Every
+            # later guidance update will replan with nonlinear MPC instead of
+            # retrying the known-infeasible conic subproblem.
+            self.recovery_mode_active = True
             if state.shape == (6,) and np.all(np.isfinite(state)):
-                self.recovery_plan_calls += 1
-                candidate_count_before = self.recovery_mpc.finite_candidate_count
-                try:
-                    recovery_throttle, recovery_tilt = self.recovery_mpc.solve(
-                        state, float(wind_estimate)
-                    )
-                    generated_candidate = (
-                        self.recovery_mpc.finite_candidate_count
-                        > candidate_count_before
-                    )
-                    command = np.array(
-                        [recovery_throttle, recovery_tilt], dtype=float
-                    )
-                    command_is_bounded = (
-                        command.shape == (2,)
-                        and bool(np.all(np.isfinite(command)))
-                        and 0.0 <= float(command[0]) <= 1.0
-                        and abs(float(command[1])) <= kata.MAX_TILT + 1e-9
-                    )
-                    if generated_candidate and command_is_bounded:
-                        self.recovery_command = command
-                        self.recovery_command_valid = True
-                        self.recovery_finite_candidates += 1
-                        self.status_counts["recovery-mpc:finite-candidate"] = (
-                            self.status_counts.get("recovery-mpc:finite-candidate", 0) + 1
-                        )
-                        return float(command[0]), float(command[1])
-                    self.recovery_invalid_candidates += 1
-                except Exception as recovery_exc:
-                    self.recovery_invalid_candidates += 1
-                    recovery_message = (
-                        f"recovery-mpc:{type(recovery_exc).__name__}: "
-                        f"{str(recovery_exc)[:100]}"
-                    )
-                    self.status_counts[recovery_message] = (
-                        self.status_counts.get(recovery_message, 0) + 1
-                    )
+                return self._run_recovery_mpc(state, float(wind_estimate), period)
 
             self.recovery_command_valid = False
-            # Emergency feedback remains the last-resort safety path when
-            # neither predictive planner produced a valid command.
+            safe_state = np.array(
+                [0.0, 1000.0, 0.0, -10.0, kata.DRY_MASS + 1.0, math.pi / 2.0],
+                dtype=float,
+            )
+            safe_wind = (
+                float(wind_estimate) if math.isfinite(float(wind_estimate)) else 0.0
+            )
             return kata.emergency_guidance_controller(
-                state if state.shape == (6,) and np.all(np.isfinite(state)) else np.array(
-                    [0.0, 1000.0, 0.0, -10.0, kata.DRY_MASS + 1.0, math.pi / 2.0]
-                ),
-                float(wind_estimate) if math.isfinite(float(wind_estimate)) else 0.0,
-                period,
+                safe_state, safe_wind, period
             )
