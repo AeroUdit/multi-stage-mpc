@@ -16,6 +16,14 @@ The G-FOLD-inspired controller is developed on the \`gfold-inspired-guidance\` b
 
 The older \`PoweredDescentMPC\` L-BFGS-B class remains in the plant module for historical comparison and its legacy diagnostics. The powered-descent simulation now instantiates \`GfoldInspiredMPC\`.
 
+## Reproducible 50-trial landing study
+
+The `KATA-MPC 50-trial landing study` GitHub Actions workflow runs 50 independently seeded trials with base seed `20261206`. It saves the per-trial CSV, machine-readable JSON summary, ensemble-average trajectory plot, and individual trajectory files as one downloadable Actions artifact. The dataset retains every attempted trial; unsuccessful landings and simulation errors are not filtered out of the success-rate denominator.
+
+The tested controller is a hybrid predictive architecture. It first attempts the G-FOLD-inspired CVXPY/CLARABEL SOCP. After the first SOCP rejection, it latches into the independent nonlinear L-BFGS-B MPC recovery planner for subsequent guidance updates; terminal feedback takes over at the configured low-altitude handover. The summary reports SOCP-plan outcomes, recovery-MPC attempts and accepted candidates, and emergency-feedback activations separately. A landing achieved after SOCP rejection is a hybrid-controller outcome, not an SOCP-only success.
+
+The 50-trial study is a separate research dataset. It does not run the 500-trial qualification study or bypass its GO manifest.
+
 ## G-FOLD-inspired optimisation structure
 
 Let the inertial thrust acceleration be
