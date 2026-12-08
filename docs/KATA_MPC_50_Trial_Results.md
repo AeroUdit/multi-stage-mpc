@@ -2,10 +2,10 @@
 
 **Study date:** 8 December 2026  
 **Workflow:** [KATA-MPC 50-trial landing study, run 48042437991](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/48042437991)  
-**Branch:** \`gfold-inspired-guidance\`  
-**Exact controller/source revision used by the run:** \`953a2614b669ddcf6b726ec9da9a1061e9b127f1\`  
-**Source fingerprint:** \`1378ca3d5e3a37c1699c4241e8eed6c02be6324c7c201d7cccdab4e19831f3c0\`  
-**Base random seed:** \`20261206\`  
+**Branch:** `gfold-inspired-guidance`  
+**Exact controller/source revision used by the run:** `953a2614b669ddcf6b726ec9da9a1061e9b127f1`  
+**Source fingerprint:** `1378ca3d5e3a37c1699c4241e8eed6c02be6324c7c201d7cccdab4e19831f3c0`  
+**Base random seed:** `20261206`  
 **Requested / attempted / completed trials:** 50 / 50 / 50
 
 > **Headline result:** 38 of 50 simulations (76.0%) satisfied all four pre-defined touchdown criteria. All 50 simulations reached ground contact, and no simulation raised an execution error. The 12 criterion failures all exceeded the horizontal landing-position tolerance; their touchdown horizontal speed, vertical speed, and tilt remained within the specified limits. These are results for the complete hybrid SOCP + nonlinear-MPC recovery + terminal-feedback architecture, not for the SOCP planner in isolation.
@@ -41,7 +41,7 @@ The trial initial states were sampled around these nominal values:
 | Horizontal velocity, vx | -140 m/s | 2 m/s |
 | Vertical velocity, vy | -90 m/s | 2 m/s |
 
-Every trial had its own derived seed from base seed \`20261206\`. The CSV preserves each trial's seed and actual initial state.
+Every trial had its own derived seed from base seed `20261206`. The CSV preserves each trial's seed and actual initial state.
 
 These dispersions are deliberately narrow. They do not represent a broad vehicle entry or landing envelope.
 
@@ -107,7 +107,7 @@ The 95% Wilson score confidence interval for the observed 38/50 success proporti
 
 All 12 unsuccessful trials failed only the horizontal landing-position condition. The failed trial indices were:
 
-\`1, 2, 10, 13, 18, 19, 20, 29, 30, 31, 32, 34\`.
+`1, 2, 10, 13, 18, 19, 20, 29, 30, 31, 32, 34`.
 
 For these 12 trials:
 
@@ -203,18 +203,18 @@ The next technical priorities suggested by these results are:
 
 ### Source and environment
 
-- Driver: \`run_kata_monte_carlo.py\`
-- Main controller: \`gfold_mpc.py\`
-- Plant and landing checks: \`KATA_Base_Framework_MPC.py\`
+- Driver: `run_kata_monte_carlo.py`
+- Main controller: `gfold_mpc.py`
+- Plant and landing checks: `KATA_Base_Framework_MPC.py`
 - Python: 3.12.16
 - NumPy: 2.5.5
 - SciPy: 1.18.1
 - CVXPY: 1.9.4
 - Matplotlib: 3.11.2
 - Conic solver: CLARABEL
-- Base seed: \`20261206\`
-- Source revision: \`953a2614b669ddcf6b726ec9da9a1061e9b127f1\`
-- Source fingerprint: \`1378ca3d5e3a37c1699c4241e8eed6c02be6324c7c201d7cccdab4e19831f3c0\`
+- Base seed: `20261206`
+- Source revision: `953a2614b669ddcf6b726ec9da9a1061e9b127f1`
+- Source fingerprint: `1378ca3d5e3a37c1699c4241e8eed6c02be6324c7c201d7cccdab4e19831f3c0`
 
 The workflow completed 50 of 50 trials in 735.24 seconds of measured wall-clock time (about 14.70 seconds per completed trial in that GitHub Actions environment). Runtime is environment-dependent and is not a controller performance guarantee.
 
@@ -230,7 +230,7 @@ The Actions artifact is subject to GitHub's retention period and is not a perman
 
 From the exact source revision above, install the pinned dependencies and run:
 
-\`\`\`bash
+```bash
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 
@@ -242,6 +242,6 @@ python run_kata_monte_carlo.py \
   --average-figure results/kata_mpc_50_average_trajectory.png \
   --save-trajectories \
   --trajectory-dir results/kata_mpc_50_trajectories
-\`\`\`
+```
 
 This report records the screening result and its limitations. The experiment should be treated as an exploratory research dataset, not a completed reliability qualification.
