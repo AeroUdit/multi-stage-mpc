@@ -444,9 +444,9 @@ def build_summary(
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
     total_invalid_candidates = sum(int(row["optimizer_invalid_candidates"]) for row in completed)
-    total_recovery_plan_calls = sum(int(row["recovery_mpc_plan_calls"]) for row in completed)
-    total_recovery_candidates = sum(int(row["recovery_mpc_finite_candidates"]) for row in completed)
-    total_recovery_invalid = sum(int(row["recovery_mpc_invalid_candidates"]) for row in completed)
+    total_recovery_plan_calls = sum(int(row.get("recovery_mpc_plan_calls", 0) or 0) for row in completed)
+    total_recovery_candidates = sum(int(row.get("recovery_mpc_finite_candidates", 0) or 0) for row in completed)
+    total_recovery_invalid = sum(int(row.get("recovery_mpc_invalid_candidates", 0) or 0) for row in completed)
     emergency_feedback_calls = max(0, total_fallbacks - total_recovery_candidates)
 
     solver_status_counts: dict[str, int] = {}
