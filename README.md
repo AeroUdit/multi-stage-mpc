@@ -4,7 +4,9 @@ KATA-MPC is a **2-D research simulation** of variable-mass rocket powered descen
 
 ## Current implementation status
 
-The G-FOLD-inspired controller is developed on the \`gfold-inspired-guidance\` branch. It is a candidate for diagnostic testing, **not yet approved for the 500-trial RSI reliability dataset**. Review the current pull request and the latest GitHub Actions results before using it for a research conclusion.
+The G-FOLD-inspired controller is developed on the `gfold-inspired-guidance` branch. A 50-trial screening study completed on 8 December 2026: **38/50 trials (76.0%) met all four touchdown criteria**, and all 50 reached ground contact. The 12 criterion failures were horizontal-position misses. The study evaluated the complete hybrid SOCP + nonlinear-MPC recovery + terminal-feedback architecture; it does not establish SOCP-only performance, fuel optimality, or broad-envelope reliability.
+
+The controller remains **not approved for the separate 500-trial RSI reliability dataset**. The 50-trial screening run does not bypass the existing preflight / GO-manifest gate. See the [detailed 50-trial results report](docs/KATA_MPC_50_Trial_Results.md) before making research claims.
 
 ## Active software path
 
@@ -18,11 +20,15 @@ The older \`PoweredDescentMPC\` L-BFGS-B class remains in the plant module for h
 
 ## Reproducible 50-trial landing study
 
-The `KATA-MPC 50-trial landing study` GitHub Actions workflow runs 50 independently seeded trials with base seed `20261206`. It saves the per-trial CSV, machine-readable JSON summary, ensemble-average trajectory plot, and individual trajectory files as one downloadable Actions artifact. The dataset retains every attempted trial; unsuccessful landings and simulation errors are not filtered out of the success-rate denominator.
+The `KATA-MPC 50-trial landing study` GitHub Actions workflow completed 50 independently seeded trials with base seed `20261206` on 8 December 2026. **38 of 50 trials (76.0%) satisfied all four touchdown criteria** (95% Wilson interval: 62.59%–85.70%). All 50 runs reached ground contact without simulation errors. The 12 criterion failures all exceeded the 2 m horizontal landing-offset limit; horizontal touchdown speed, vertical touchdown speed, and touchdown tilt remained within their limits in all 50 runs.
 
-The tested controller is a hybrid predictive architecture. It first attempts the G-FOLD-inspired CVXPY/CLARABEL SOCP. After the first SOCP rejection, it latches into the independent nonlinear L-BFGS-B MPC recovery planner for subsequent guidance updates; terminal feedback takes over at the configured low-altitude handover. The summary reports SOCP-plan outcomes, recovery-MPC attempts and accepted candidates, and emergency-feedback activations separately. A landing achieved after SOCP rejection is a hybrid-controller outcome, not an SOCP-only success.
+This was a screening experiment with narrow initial-condition dispersions, not a broad landing-envelope or 500-trial qualification campaign. The tested stack is hybrid: it attempts the G-FOLD-inspired CVXPY/CLARABEL SOCP, latches into an independent nonlinear L-BFGS-B MPC recovery planner after an SOCP rejection, and uses terminal feedback below the 100 m handover. Across the run there were 3,761 guidance updates, 34 accepted SOCP guidance plans, 3,727 nonlinear recovery-MPC updates, 3,716 finite bounded recovery candidates, and 11 emergency-feedback activations. Consequently, the 76% landing result belongs to the complete hybrid architecture, not the SOCP planner alone.
 
-The 50-trial study is a separate research dataset. It does not run the 500-trial qualification study or bypass its GO manifest.
+The primary remaining landing-performance limitation was horizontal position error. The controller diagnostics also show a gap between a conic subproblem returning an optimal status and a complete guidance plan passing all physical / actuator acceptance checks. Fuel consumption was measured, but no matched baseline was run; no fuel-savings or fuel-optimality claim is made.
+
+Read the [full 50-trial results, methodology, statistics, controller diagnostics, limitations, and reproduction instructions](docs/KATA_MPC_50_Trial_Results.md). The original [GitHub Actions run and downloadable trial artifact](https://github.com/AeroUdit/multi-stage-mpc/actions/runs/48042437991) contain the per-trial CSV, JSON summary, mean-trajectory plot, checkpoint, and 50 individual NPZ trajectories. The Actions artifact is configured for 90-day retention; save a local archive for long-term preservation.
+
+The 50-trial screening dataset does not run or qualify the separate 500-trial study and does not bypass its GO manifest.
 
 ## G-FOLD-inspired optimisation structure
 
