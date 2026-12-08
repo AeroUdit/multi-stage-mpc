@@ -9,7 +9,7 @@ The G-FOLD-inspired controller is developed on the \`gfold-inspired-guidance\` b
 ## Active software path
 
 - \`KATA_Base_Framework_MPC.py\`: 2-D variable-mass plant, aerodynamic forces, measurement noise, guidance phases, terminal allocator, emergency backup and landing acceptance checks.
-- \`gfold_mpc.py\`: fuel-optimal receding-horizon SOCP planner.
+- \`gfold_mpc.py\`: fuel-optimal receding-horizon SOCP planner with a separately instrumented nonlinear MPC recovery planner for rejected SOCP plans.
 - \`run_kata_monte_carlo.py\`: seeded Monte Carlo runner, trial CSV, JSON summary and trajectory outputs.
 - \`tests/test_gfold_mpc.py\`: tests for convexity, a local SOCP solution, wind-estimator delay, actuator limits and backup guidance.
 - \`docs/KATA_MPC_Issues_and_500_Trial_Readiness.md\`: issue history, audit findings and current readiness decision.
@@ -63,7 +63,7 @@ The solver now searches longer candidate times at 2.35, 2.50 and 2.65 times the 
 
 **SOCP first action:** the first planned vector is interpreted as a time-averaged thrust-acceleration vector over the actual first control interval. The allocator inverts the plant gimbal response to find the setpoint that produces the requested average direction and compensates throttle for the reduced average-vector magnitude during slewing. Physical thrust limits are checked after this compensation. Future prediction intervals still use a direction-rate approximation rather than a full attitude-state optimisation.
 
-**Emergency backup:** an infeasible or invalid SOCP result invokes a bounded, state-based braking/landing feedback law. It recomputes the command from the current state and wind estimate, clips lateral demand to the available vertical-braking envelope, and does not reuse a stale command or silently default to zero throttle. This is a simulation fallback, not a certified abort system.
+**Recovery hierarchy:** an infeasible or invalid SOCP result first invokes a separate instance of the repository's nonlinear L-BFGS-B receding-horizon MPC. A finite, bounded recovery command is held and retracked from the next observation until the SOCP again provides a valid trajectory. If recovery MPC cannot produce a finite bounded candidate, the controller uses the bounded state-based emergency braking/landing feedback law. Telemetry distinguishes SOCP rejections, recovery MPC attempts/candidates, and emergency-feedback activations. A recovery-MPC landing must not be presented as an SOCP-only success; the tested architecture is a hybrid predictive controller. The emergency feedback law is not a certified abort system.
 
 **Terminal descent-speed envelope:** the braking-speed reference uses current mass and reduces maximum vertical thrust acceleration by the altitude-dependent thrust-tilt limit. At the 100 m handover it does not assume that the permitted thrust vector is vertical; near touchdown the permitted tilt fades to 5 degrees.
 
