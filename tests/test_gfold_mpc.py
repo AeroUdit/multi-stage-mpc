@@ -224,7 +224,14 @@ class ConvexGuidanceTests(unittest.TestCase):
             [1000.0, 25_000.0, -140.0, -90.0, 49_600.0, math.pi / 2.0],
             dtype=float,
         )
-        controller._solve_fixed_time = lambda *args, **kwargs: None
+        socp_call_count = [0]
+
+        def reject_socp(*args, **kwargs):
+            del args, kwargs
+            socp_call_count[0] += 1
+            return None
+
+        controller._solve_fixed_time = reject_socp
 
         def recovery_solve(observed_state: np.ndarray, wind_estimate: float) -> tuple[float, float]:
             del observed_state, wind_estimate
@@ -258,6 +265,7 @@ class ConvexGuidanceTests(unittest.TestCase):
         self.assertEqual(controller.recovery_finite_candidates, 2)
         self.assertEqual(controller.fallback_count, 2)
         self.assertEqual(controller.solve_count, 2)
+        self.assertEqual(socp_call_count[0], 3)
 
     def test_initial_scvx_reference_is_a_slew_feasible_coast_to_brake_path(self) -> None:
         controller = GfoldInspiredMPC()
