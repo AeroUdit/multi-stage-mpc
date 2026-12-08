@@ -1,0 +1,180 @@
+{
+  "study_date": "2026-12-08",
+  "workflow": {
+    "name": "KATA-MPC 50-trial landing study",
+    "run_id": 48042437991,
+    "url": "https://github.com/AeroUdit/multi-stage-mpc/actions/runs/48042437991",
+    "branch": "gfold-inspired-guidance"
+  },
+  "source": {
+    "revision": "953a2614b669ddcf6b726ec9da9a1061e9b127f1",
+    "fingerprint": "1378ca3d5e3a37c1699c4241e8eed6c02be6324c7c201d7cccdab4e19831f3c0",
+    "driver": "run_kata_monte_carlo.py",
+    "controller": "gfold_mpc.py",
+    "plant": "KATA_Base_Framework_MPC.py"
+  },
+  "environment": {
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "cvxpy": "1.9.4",
+    "matplotlib": "3.11.2",
+    "conic_solver": "CLARABEL"
+  },
+  "experiment": {
+    "base_random_seed": 20261206,
+    "requested_trials": 50,
+    "attempted_trials": 50,
+    "completed_trials": 50,
+    "simulation_errors": 0,
+    "elapsed_wall_time_s": 735.2368860859999,
+    "initial_conditions": {
+      "x_m": {
+        "mean": 4000,
+        "standard_deviation": 50
+      },
+      "altitude_m": {
+        "mean": 25000,
+        "standard_deviation": 50
+      },
+      "vx_m_s": {
+        "mean": -140,
+        "standard_deviation": 2
+      },
+      "vy_m_s": {
+        "mean": -90,
+        "standard_deviation": 2
+      }
+    },
+    "disturbances": {
+      "wind_process": "Ornstein-Uhlenbeck",
+      "wind_stationary_std_m_s": 15,
+      "wind_correlation_time_s": 5,
+      "wind_sensor_measurement_std_m_s": 5,
+      "wind_sensor_delay_s": 0.4,
+      "wind_estimator_filter_time_constant_s": 1,
+      "sensor_position_std_m": 0.5,
+      "sensor_velocity_std_m_s": 0.05,
+      "wind_truth_directly_exposed_to_guidance": false
+    },
+    "simulation_time_step_s": 0.2,
+    "maximum_flight_time_s": 240,
+    "gimbal_time_constant_s": 1,
+    "gimbal_max_rate_deg_s": 20,
+    "terminal_feedback_handover_altitude_m": 100
+  },
+  "success_criteria": {
+    "absolute_landing_offset_m_less_than": 2,
+    "absolute_touchdown_vx_m_s_less_than": 3,
+    "absolute_touchdown_vy_m_s_less_than": 5,
+    "absolute_touchdown_tilt_deg_less_than": 5
+  },
+  "mission_success": {
+    "successful_trials": 38,
+    "attempted_trials_denominator": 50,
+    "probability_percent": 76,
+    "wilson_95_percent_confidence_interval_percent": [
+      62.58731624205708,
+      85.70260860300827
+    ],
+    "landed_trials": 50,
+    "landed_but_outside_success_criteria": 12,
+    "trials_not_landed": 0,
+    "simulation_errors": 0,
+    "failed_trial_indices": [
+      1,
+      2,
+      10,
+      13,
+      18,
+      19,
+      20,
+      29,
+      30,
+      31,
+      32,
+      34
+    ],
+    "note": "All 12 criterion failures exceeded the horizontal position tolerance only; touchdown horizontal speed, vertical speed, and tilt remained within limits."
+  },
+  "performance_metrics": {
+    "absolute_landing_offset_m": {
+      "mean": 1.4518599844837388,
+      "standard_deviation": 0.9312988625107126,
+      "median": 1.3817020805699314,
+      "p95": 3.010261786747224,
+      "maximum": 3.427272875929714
+    },
+    "absolute_touchdown_vx_m_s": {
+      "mean": 0.09067630707029091,
+      "standard_deviation": 0.07662551288627402,
+      "median": 0.07066442415150193,
+      "p95": 0.20169269237587822,
+      "maximum": 0.4071642719696664
+    },
+    "absolute_touchdown_vy_m_s": {
+      "mean": 1.8012125823496064,
+      "standard_deviation": 0.02493034312151712,
+      "median": 1.8014363763592982,
+      "p95": 1.842281747217855,
+      "maximum": 1.851489766550619
+    },
+    "landing_tilt_deg": {
+      "mean": 1.862061708111658,
+      "standard_deviation": 1.1884342140678532,
+      "median": 1.8570320595322736,
+      "p95": 3.944417431786282,
+      "maximum": 4.102820452851299
+    },
+    "fuel_consumed_kg": {
+      "mean": 18431.35157077591,
+      "standard_deviation": 1529.8546150764228,
+      "median": 18121.458016961817,
+      "p95": 20875.27828014617,
+      "maximum": 23084.38794084152
+    },
+    "fuel_remaining_kg": {
+      "mean": 5568.648429224086,
+      "standard_deviation": 1529.8546150764228,
+      "median": 5878.541983038183,
+      "p95": 7348.000556431297,
+      "maximum": 7624.111369986305
+    },
+    "flight_time_s": {
+      "mean": 159.279460064608,
+      "standard_deviation": 19.228196569935168,
+      "median": 154.59514973402324,
+      "p95": 190.89706491730254,
+      "maximum": 219.9107103582091
+    }
+  },
+  "optimizer_diagnostics": {
+    "architecture": "Hybrid G-FOLD-inspired SOCP + nonlinear L-BFGS-B MPC recovery + terminal feedback",
+    "total_guidance_plan_attempts": 3761,
+    "accepted_socp_guidance_plans": 34,
+    "accepted_socp_guidance_plan_rate_percent": 0.9040148896570062,
+    "socp_rejection_events": 50,
+    "socp_rejections_no_feasible_fixed_time_candidate": 40,
+    "socp_rejections_first_stage_actuator_compensation_exceeded_physical_thrust": 10,
+    "total_conic_solver_calls": 435,
+    "optimal_conic_solver_calls": 425,
+    "infeasible_conic_solver_calls": 10,
+    "conic_solver_optimal_status_rate_percent": 97.70114942528735,
+    "nonlinear_recovery_mpc_calls": 3727,
+    "finite_bounded_recovery_candidates": 3716,
+    "invalid_recovery_candidates": 11,
+    "recovery_candidate_acceptance_rate_percent": 99.7048564529111,
+    "emergency_feedback_activations": 11,
+    "note": "The 97.70% CLARABEL optimal status rate is for individual conic subproblem calls, not for accepted complete guidance plans. The 76% mission-success result belongs to the hybrid architecture, not the SOCP layer alone."
+  },
+  "limitations": [
+    "Two-dimensional point-mass simulation, not a 3-D or six-degree-of-freedom flight model.",
+    "Narrow initial-condition dispersions; not a broad landing envelope.",
+    "Synthetic wind and sensor stress assumptions, not validated hardware specifications.",
+    "Fuel reserve target is soft, not a hard minimum; minimum remaining fuel was approximately 915.612 kg.",
+    "No matched baseline controller was tested, so fuel savings or fuel optimality are not established.",
+    "Simulation only; not hardware-in-the-loop testing or flight validation.",
+    "The 50-trial screening run does not qualify or bypass the separate 500-trial GO-manifest gate."
+  ],
+  "interpretation": "The main observed landing limitation was horizontal position accuracy. All 50 trials reached ground contact and all 50 satisfied touchdown horizontal-speed, vertical-speed, and tilt limits; 12 exceeded the 2 m horizontal-position tolerance. SOCP feasibility and physical command acceptance remained the main controller-architecture limitation."
+}
