@@ -817,7 +817,16 @@ class GfoldInspiredMPC:
             self.last_success = False
             if state.shape == (6,) and np.all(np.isfinite(state)):
                 return self._run_recovery_mpc(state, float(wind_estimate), period)
-            return 0.0, 0.0
+            safe_state = np.array(
+                [0.0, 1000.0, 0.0, -10.0, kata.DRY_MASS + 1.0, math.pi / 2.0],
+                dtype=float,
+            )
+            safe_wind = (
+                float(wind_estimate) if math.isfinite(float(wind_estimate)) else 0.0
+            )
+            return kata.emergency_guidance_controller(
+                safe_state, safe_wind, period
+            )
 
         try:
             if state.shape != (6,) or not np.all(np.isfinite(state)):
