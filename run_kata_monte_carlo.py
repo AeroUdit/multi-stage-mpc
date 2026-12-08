@@ -144,9 +144,9 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "conic_solver_optimal_calls": int(result.conic_solver_optimal_calls),
         "conic_solver_failure_calls": int(result.conic_solver_failure_calls),
         "conic_solver_status_counts": json.dumps(result.conic_solver_status_counts, sort_keys=True),
-        "recovery_mpc_plan_calls": int(result.recovery_mpc_plan_calls),
-        "recovery_mpc_finite_candidates": int(result.recovery_mpc_finite_candidates),
-        "recovery_mpc_invalid_candidates": int(result.recovery_mpc_invalid_candidates),
+        "recovery_mpc_plan_calls": int(getattr(result, "recovery_mpc_plan_calls", 0)),
+        "recovery_mpc_finite_candidates": int(getattr(result, "recovery_mpc_finite_candidates", 0)),
+        "recovery_mpc_invalid_candidates": int(getattr(result, "recovery_mpc_invalid_candidates", 0)),
         "error_type": "",
         "error_message": "",
     }
