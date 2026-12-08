@@ -60,6 +60,8 @@ CSV_FIELDS = [
     "optimizer_invalid_candidates",
     "conic_solver_calls", "conic_solver_optimal_calls",
     "conic_solver_failure_calls", "conic_solver_status_counts",
+    "recovery_mpc_plan_calls", "recovery_mpc_finite_candidates",
+    "recovery_mpc_invalid_candidates",
     "error_type", "error_message",
 ]
 
@@ -142,6 +144,9 @@ def result_to_row(trial: int, seed: int, result: kata.SimulationResult) -> dict[
         "conic_solver_optimal_calls": int(result.conic_solver_optimal_calls),
         "conic_solver_failure_calls": int(result.conic_solver_failure_calls),
         "conic_solver_status_counts": json.dumps(result.conic_solver_status_counts, sort_keys=True),
+        "recovery_mpc_plan_calls": int(result.recovery_mpc_plan_calls),
+        "recovery_mpc_finite_candidates": int(result.recovery_mpc_finite_candidates),
+        "recovery_mpc_invalid_candidates": int(result.recovery_mpc_invalid_candidates),
         "error_type": "",
         "error_message": "",
     }
@@ -439,6 +444,10 @@ def build_summary(
     total_finite_candidates = sum(int(row["optimizer_finite_candidates"]) for row in completed)
     total_fallbacks = sum(int(row["optimizer_fallback_count"]) for row in completed)
     total_invalid_candidates = sum(int(row["optimizer_invalid_candidates"]) for row in completed)
+    total_recovery_plan_calls = sum(int(row["recovery_mpc_plan_calls"]) for row in completed)
+    total_recovery_candidates = sum(int(row["recovery_mpc_finite_candidates"]) for row in completed)
+    total_recovery_invalid = sum(int(row["recovery_mpc_invalid_candidates"]) for row in completed)
+    emergency_feedback_calls = max(0, total_fallbacks - total_recovery_candidates)
 
     solver_status_counts: dict[str, int] = {}
     conic_status_counts: dict[str, int] = {}
@@ -545,6 +554,10 @@ def build_summary(
             "finite_candidate_calls": int(total_finite_candidates),
             "fallback_calls": int(total_fallbacks),
             "invalid_candidate_calls": int(total_invalid_candidates),
+            "recovery_mpc_plan_calls": int(total_recovery_plan_calls),
+            "recovery_mpc_finite_candidates": int(total_recovery_candidates),
+            "recovery_mpc_invalid_candidates": int(total_recovery_invalid),
+            "emergency_feedback_calls": int(emergency_feedback_calls),
             "finite_candidate_rate_percent": (
                 100.0 * total_finite_candidates / total_plan_attempts if total_plan_attempts else None
             ),
@@ -558,8 +571,12 @@ def build_summary(
                 "Only actual y=0 ground-crossing events contribute touchdown metrics; non-landed cases "
                 "are reported under terminal_state_metrics. A plan is successful only after terminal, "
                 "physical-thrust, log-mass, path, slew, aerodynamic-reference and actuator-gain checks. "
-                "Failed conic statuses are counted individually; fallback calls mean no acceptable plan "
-                "was found and state-based emergency guidance was selected."
+                "Failed conic statuses and SOCP rejection calls are counted individually. After an SOCP "
+                "rejection, the independent nonlinear receding-horizon recovery MPC is attempted; accepted "
+                "recovery candidates and invalid recovery candidates are reported separately. Emergency "
+                "state-feedback guidance is used only when recovery MPC cannot provide a finite bounded "
+                "candidate. Operational landing success includes the complete hybrid controller, not the "
+                "SOCP layer alone."
             ),
         },
         "simulation_errors": [
@@ -959,7 +976,9 @@ def save_average_trajectory_plot(
         f"Plan success rate: {'n/a' if optimizer_data['guidance_plan_success_rate_percent'] is None else f'{optimizer_data['guidance_plan_success_rate_percent']:.2f}%'}",
         f"Conic optimal calls: {optimizer_data['optimal_conic_solver_calls']}/{optimizer_data['total_conic_solver_calls']}",
         f"Conic failures: {optimizer_data['failed_conic_solver_calls']}",
-        f"Backup guidance calls: {optimizer_data['fallback_calls']}",
+        f"SOCP rejected plans: {optimizer_data['fallback_calls']}",
+        f"Recovery MPC accepted candidates: {optimizer_data['recovery_mpc_finite_candidates']}",
+        f"Emergency feedback calls: {optimizer_data['emergency_feedback_calls']}",
         f"Plan status counts: {optimizer_data['termination_message_counts']}",
         f"Conic status counts: {optimizer_data['conic_solver_status_counts']}",
         "",
@@ -1283,7 +1302,9 @@ def run_experiment(args: argparse.Namespace) -> int:
     print("Conic solver status counts:")
     for status, count in summary["optimizer_diagnostics"]["conic_solver_status_counts"].items():
         print(f"  {count:>6}  {status}")
-    print(f"Backup guidance calls: {summary['optimizer_diagnostics']['fallback_calls']}")
+    print(f"SOCP rejected plans: {summary['optimizer_diagnostics']['fallback_calls']}")
+    print(f"Recovery MPC accepted candidates: {summary['optimizer_diagnostics']['recovery_mpc_finite_candidates']}")
+    print(f"Emergency feedback calls: {summary['optimizer_diagnostics']['emergency_feedback_calls']}")
     print(f"CSV: {csv_path.resolve()}")
     print(f"Summary JSON: {summary_path.resolve()}")
     print(f"Checkpoint: {checkpoint_path.resolve()}")
