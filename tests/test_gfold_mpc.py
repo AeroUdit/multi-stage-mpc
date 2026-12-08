@@ -218,6 +218,34 @@ class ConvexGuidanceTests(unittest.TestCase):
         self.assertGreater(throttle_at_initial_mass, throttle_after_burn)
         self.assertAlmostEqual(tilt, math.radians(2.0), places=10)
 
+    def test_infeasible_socp_uses_recovery_mpc_command(self) -> None:
+        controller = GfoldInspiredMPC()
+        state = np.array(
+            [1000.0, 25_000.0, -140.0, -90.0, 49_600.0, math.pi / 2.0],
+            dtype=float,
+        )
+        controller._solve_fixed_time = lambda *args, **kwargs: None
+
+        def recovery_solve(observed_state: np.ndarray, wind_estimate: float) -> tuple[float, float]:
+            del observed_state, wind_estimate
+            controller.recovery_mpc.finite_candidate_count += 1
+            controller.recovery_mpc.previous_command = np.array([0.35, math.radians(4.0)])
+            return 0.35, math.radians(4.0)
+
+        controller.recovery_mpc.solve = recovery_solve
+        throttle, tilt = controller.solve(
+            state, wind_estimate=0.0, current_time_s=0.0, control_period_s=3.0
+        )
+
+        self.assertAlmostEqual(throttle, 0.35)
+        self.assertAlmostEqual(tilt, math.radians(4.0))
+        self.assertFalse(controller.last_success)
+        self.assertEqual(controller.fallback_count, 1)
+        self.assertEqual(controller.recovery_plan_calls, 1)
+        self.assertEqual(controller.recovery_finite_candidates, 1)
+        self.assertTrue(controller.recovery_command_valid)
+        self.assertEqual(controller.track_command(state, 0.0), (throttle, tilt))
+
     def test_initial_scvx_reference_is_a_slew_feasible_coast_to_brake_path(self) -> None:
         controller = GfoldInspiredMPC()
         state = np.array(
